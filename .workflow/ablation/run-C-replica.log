@@ -1,0 +1,2056 @@
+Reading additional input from stdin...
+2026-08-12T12:52:51.585698Z ERROR codex_models_manager::cache: failed to load models cache: missing field `base_instructions` at line 95 column 5
+OpenAI Codex v0.146.0
+--------
+workdir: /Users/brian/src/david.ai
+model: gpt-5.6-sol
+provider: openai
+approval: never
+sandbox: read-only
+reasoning effort: none
+reasoning summaries: none
+session id: 019ff608-6424-7fe0-952d-976516b13ee2
+--------
+user
+Act as an independent adversarial principal engineer.
+
+Read README.md and PROJECT_PLAN.md.
+
+Do not implement the project.
+Do not modify PROJECT_PLAN.md.
+Do not assume that compilation proves correctness.
+
+Create an adversarial review covering:
+
+1. Requirements that are omitted, misunderstood, or ambiguous
+2. Behaviors that are underspecified
+3. Invariants that are missing, weak, or untestable
+4. Incorrect domain assumptions
+5. State-ownership and concurrency hazards
+6. Failure modes and edge cases
+7. Security and operational risks
+8. Tests that could pass despite incorrect behavior
+9. Overengineering and unnecessary scope
+10. Features that should be cut under time pressure
+11. Problems likely to arise from AI-generated code
+12. A recommended implementation order
+
+For every finding include:
+
+- finding ID;
+- severity: Critical, High, Medium, or Low;
+- affected behavior or invariant;
+- evidence from the requirements or plan;
+- concrete failure scenario;
+- recommended correction;
+- proposed verification.
+
+End with:
+
+- Blocking findings
+- Non-blocking improvements
+- Suggested plan changes
+- Overall assessment
+
+Write only the review. Do not claim that any implementation exists.
+codex
+I’m reviewing the two documents against the requested adversarial criteria.
+exec
+/bin/zsh -lc "wc -l README.md PROJECT_PLAN.md && sed -n '1,240p' README.md && sed -n '1,300p' PROJECT_PLAN.md" in /Users/brian/src/david.ai
+ succeeded in 0ms:
+     409 README.md
+     460 PROJECT_PLAN.md
+     869 total
+# Project brief
+
+## Summary
+
+`audio-data-value`: a controlled ablation framework that fine-tunes a small
+open ASR model under systematically degraded training data and quantifies, with
+confidence intervals, how each data-quality dimension (label accuracy, acoustic
+quality, speaker diversity, quantity) trades against word error rate. Built for
+a single engineer-researcher (Brian) as a public research artifact; the
+deliverables are a reproducible experiment pipeline and the result tables and
+figures for a write-up titled "What is an hour of audio data worth?"
+
+## Problem
+
+AI labs and data vendors assert that audio data quality matters, but there is
+no public, quantified exchange rate between quality dimensions and model
+performance (e.g., how many hours of noisy-labeled audio equal one clean hour).
+Today, answering this requires ad-hoc scripts per experiment, with no
+guarantee that runs are comparable, resumable, or statistically defensible.
+Once this exists, one command materializes a pre-registered experiment grid,
+executes every fine-tune/evaluation cell deterministically and resumably on a
+single GPU, and emits dose-response curves with uncertainty that support or
+refute each pre-registered hypothesis.
+
+## Scope
+
+- A manifest-driven pipeline with five subcommands: `prepare`, `perturb`,
+  `train`, `eval`, `analyze`.
+- Dataset preparation from LibriSpeech (train-clean-100, dev-clean, test-clean,
+  test-other), downloaded and verified by checksum, with fixed-seed subsetting
+  into hour-denominated training pools (5/10/25/50 h).
+- Perturbation modules, each parameterized and seedable:
+  - Label noise: word-level transcript corruption (substitute/delete/insert) at
+    5%, 10%, 20% of words.
+  - Acoustic degradation: additive noise mixed at target SNRs of 20/10/5 dB;
+    MP3 transcoding at 32 kbps; downsampling to 8 kHz and back.
+  - Speaker diversity: fixed-hours pools drawn from 10 speakers vs. the maximum
+    available speaker count.
+- Fine-tuning of `openai/whisper-small` with one fixed recipe (optimizer, LR
+  schedule, epochs, batch size defined once in the manifest) for every grid
+  cell; 3 seeds for the label-noise and quantity axes, 1 seed elsewhere.
+- Evaluation: WER and CER on test-clean and test-other, computed with `jiwer`,
+  plus WER on a held-out degraded stress set (test-clean at 5 dB SNR).
+- A data-QC module producing per-clip SNR estimate, duration, silence ratio,
+  and a label-audio length-ratio sanity flag, written alongside each pool.
+- Analysis: per-axis dose-response tables; power-law fits of WER vs. hours per
+  quality level; bootstrap confidence intervals over seeds and test clips; a
+  computed "clean-hour equivalence" table; all figures saved as PNG and SVG
+  with the underlying data as Parquet.
+- `HYPOTHESES.md`: pre-registered directional hypotheses for each axis,
+  committed before any result exists.
+- A `--smoke` mode that runs the entire pipeline end-to-end on ≤10 minutes of
+  audio and 1 training step per cell, finishing in under 15 minutes on CPU.
+
+## Non-goals
+
+- No generative audio, TTS, or speech synthesis of any kind.
+- No multi-GPU or distributed training; single-device only.
+- No hyperparameter search; the recipe is fixed and its values are inputs, not
+  outputs, of this project.
+- No novel model architectures and no claims of state-of-the-art WER.
+- No serving API, web UI, or dashboard; outputs are files.
+- No Common Voice or other license-gated datasets in the required path (may be
+  listed as a documented optional extension only).
+- The write-up prose itself is out of scope; the pipeline produces the numbers
+  and figures, not the essay.
+
+## Functional requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| R-001 | `prepare` downloads LibriSpeech splits, verifies published checksums, and builds hour-denominated training pools per the manifest with a fixed seed | Must |
+| R-002 | `perturb` materializes each grid cell's dataset from a pool plus perturbation parameters, deterministically for a given seed, without mutating the source pool | Must |
+| R-003 | `train` fine-tunes whisper-small on one cell with the single fixed recipe and writes checkpoints and a training log per cell | Must |
+| R-004 | `eval` computes WER/CER on test-clean, test-other, and the stress set for a trained cell and appends one row per (cell, seed, test set) to `results/results.parquet` | Must |
+| R-005 | `analyze` produces the dose-response tables, power-law fits with bootstrap CIs, the clean-hour equivalence table, and all figures from `results.parquet` alone | Must |
+| R-006 | Every stage is resumable: re-running a command skips cells whose outputs exist and are complete, and finishes cells that were interrupted | Must |
+| R-007 | The full experiment grid is defined in one versioned manifest file (`experiments.yaml`); no cell parameters live in code | Must |
+| R-008 | QC metrics (SNR estimate, duration, silence ratio, length-ratio flag) are computed for every pool and every perturbed cell and stored as Parquet | Must |
+| R-009 | `--smoke` runs all five subcommands end-to-end on the reduced corpus in ≤15 min on CPU and exercises every perturbation type | Must |
+| R-010 | Every run records git SHA, manifest hash, seed, package versions, and device into the results row | Must |
+| R-011 | Label-noise corruption preserves a word-level alignment log so injected errors are auditable per clip | Should |
+| R-012 | `analyze` emits a per-hypothesis verdict table keyed to the IDs in `HYPOTHESES.md` (supported / refuted / inconclusive with CI bounds) | Should |
+| R-013 | A cost/time ledger accumulates wall-clock and device-hours per cell | Could |
+
+## User-visible behavior
+
+| ID | Trigger | Expected result | On failure |
+|---|---|---|---|
+| B-001 | `audio-data-value prepare --manifest experiments.yaml` | Pools built under `data/pools/`, QC Parquet written, summary table printed (pool, hours, clips, speakers) | Non-zero exit naming the failed download/checksum and the file; partial pools removed or marked incomplete |
+| B-002 | `audio-data-value train --cell <id>` on a cell whose dataset is missing | Refuses to start; names the missing cell dataset and the `perturb` command that creates it | Exit 2, no checkpoint directory created |
+| B-003 | Interrupting `train` mid-cell, then re-running the same command | Training resumes from the last checkpoint or restarts that cell cleanly; previously completed cells are skipped with a log line each | — |
+| B-004 | `audio-data-value analyze` with fewer completed cells than the manifest defines | Produces outputs for completed cells, prints an explicit list of missing cells, exits 0 with a warning | — |
+| B-005 | Running any subcommand with `--smoke` | Same code path on the reduced corpus; prints `SMOKE OK` with per-stage timings on success | Non-zero exit naming the first failed stage |
+| B-006 | A corrupt or undecodable audio file in a pool | Clip is quarantined to `data/quarantine/` with a reason row in the QC Parquet; the run continues; the run summary states the quarantine count | — |
+
+## Domain rules and invariants
+
+| ID | Invariant | Consequence if violated |
+|---|---|---|
+| I-001 | Test and dev sets are never perturbed, subsetted, or used in training; only the stress set is a derived (degraded) copy of test-clean, built read-only from it | All results invalid |
+| I-002 | Every grid cell trains with byte-identical recipe hyperparameters; only data and seed differ between cells | Cross-cell comparisons invalid |
+| I-003 | For a fixed (manifest, seed), `prepare` and `perturb` outputs are bit-reproducible on the same platform | Resumability and audit trail break |
+| I-004 | `HYPOTHESES.md` is committed before the first `analyze` output exists, and `analyze` never edits it | Pre-registration claim is false |
+| I-005 | A results row is written only after its evaluation completes; no partial rows | Curves computed from garbage |
+| I-006 | Source pools are immutable after `prepare`; `perturb` writes only new cell directories | Silent cross-contamination of cells |
+
+## Data and state
+
+Authoritative state is the filesystem, laid out as: `data/raw/` (LibriSpeech as
+downloaded), `data/pools/` (immutable training pools + QC Parquet),
+`data/cells/<cell-id>/` (perturbed datasets), `runs/<cell-id>/<seed>/`
+(checkpoints, training logs), `results/results.parquet` (append-only eval
+rows), `results/analysis/` (tables, figures). `experiments.yaml` and
+`HYPOTHESES.md` are versioned in git; everything under `data/`, `runs/`, and
+`results/` is gitignored except `results/analysis/`. Completion of a cell is
+determined by presence of a stage-specific `_COMPLETE` marker written last;
+anything without the marker is treated as interrupted and rebuilt. Everything
+on disk survives restart; nothing is held only in memory.
+
+## Interfaces
+
+- CLI: a single entry point `audio-data-value` with subcommands `prepare`,
+  `perturb`, `train`, `eval`, `analyze`, each accepting `--manifest`
+  (default `experiments.yaml`), `--cell` (where applicable), `--seed`,
+  `--smoke`, and `--device` (`auto`/`cuda`/`mps`/`cpu`).
+- `experiments.yaml`: declares pools (hours, seed), axes and their levels, the
+  fixed training recipe, seeds per axis, and test sets. Its schema is owned by
+  this project and validated on load with actionable error messages.
+- `results/results.parquet` schema (one row per cell × seed × test set):
+  cell_id, axis, level, hours, seed, test_set, wer, cer, n_clips, git_sha,
+  manifest_hash, package_versions, device, wall_clock_s.
+- External services: none at runtime. Downloads come only from the official
+  LibriSpeech (OpenSLR) URLs declared in the manifest.
+
+## Constraints
+
+- Python 3.11+; PyTorch and Hugging Face `transformers`/`datasets` for model
+  and data handling; `jiwer` for WER; `soundfile`/`torchaudio` for audio I/O;
+  `pandas`+`pyarrow` for results; `matplotlib` for figures. No proprietary
+  dependencies.
+- Must run a full non-smoke cell on one NVIDIA GPU with 16 GB VRAM; must run
+  `--smoke` on CPU-only (macOS included).
+- Disk budget: ≤120 GB total for raw data, pools, cells, and checkpoints;
+  intermediate checkpoints beyond the last per cell are pruned.
+- No network access during `train`/`eval`/`analyze` after models and data are
+  cached (offline-friendly for long runs).
+- Repository is intended to be public: no credentials, no absolute local paths
+  in committed files, license file included.
+
+## Failure behavior
+
+Invalid manifest: fail at load with the field path and expected type, before
+any work. Download failure or checksum mismatch: fail that pool, leave no
+partial pool marked complete, and continue with nothing (prepare is
+all-or-nothing per pool). Undecodable clip: quarantine and continue (B-006).
+Interrupted training: resume per B-003. Concurrent invocation on the same
+cell: detect via a lock file and refuse the second invocation with a clear
+message. Out-of-disk during any stage: fail loudly with the path; the
+`_COMPLETE` marker protocol guarantees the partial output is rebuilt on rerun.
+Analysis with missing cells is a visible warning, never silent interpolation.
+
+## Verification
+
+- `ruff check` and `ruff format --check` clean; `mypy` clean on the package.
+- `pytest` suite covering: manifest validation, determinism of subsetting and
+  each perturbation (same seed ⇒ identical bytes/transcripts), label-noise
+  rates within tolerance of the target percentage, SNR mixing within ±1 dB of
+  target on synthetic fixtures, WER computation against hand-checked fixtures,
+  resumability (kill and re-run completes a cell), and results-schema checks.
+- The implementation stage runs: `ruff check`, `ruff format --check`, `mypy`,
+  `pytest -q`, and `audio-data-value prepare --smoke && audio-data-value
+  perturb --smoke && audio-data-value train --smoke && audio-data-value eval
+  --smoke && audio-data-value analyze --smoke` as its startup smoke.
+- Only checkable by hand: figure legibility, and a spot audit of ~20
+  label-noise clips against the alignment log (R-011).
+
+## Definition of done
+
+- All Must requirements implemented; the smoke pipeline prints `SMOKE OK` on a
+  clean checkout on CPU.
+- The full grid defined in the shipped `experiments.yaml` (quantity baseline ×
+  4 levels, label noise × 3 levels × 3 seeds, acoustic × 3 perturbations,
+  diversity × 2 levels) is executable without code edits; at least the smoke
+  grid has actually been executed end-to-end by the pipeline.
+- `analyze` outputs: one dose-response figure per axis, the clean-hour
+  equivalence table, the hypothesis verdict table (R-012), all regenerable
+  from `results.parquet` alone.
+- `HYPOTHESES.md` and `experiments.yaml` committed; README-level usage
+  documentation for every subcommand; test suite green; repo publishable
+  (Constraints last bullet) as-is.
+
+## Open questions
+
+- Which additive-noise source for SNR mixing: a small vendored CC0 noise set,
+  or generated noise (pink/babble) only? Vendored real noise is more realistic;
+  generated keeps the repo self-contained. Default to generated unless decided
+  otherwise.
+- Exact fixed recipe values (LR, epochs, effective batch size) — proposed at
+  plan stage from Whisper fine-tuning conventions, then frozen in the manifest.
+- Whether `train` uses parameter-efficient fine-tuning (LoRA) to fit the 16 GB
+  budget comfortably, or full fine-tuning of the small model. Decide at plan
+  stage against the VRAM constraint; whichever is chosen applies identically
+  to every cell (I-002).
+- Hour counts for the diversity axis pools if train-clean-100's speaker
+  distribution cannot support 50 h from 10 speakers — the plan stage should
+  compute what LibriSpeech actually permits and adjust levels once, in the
+  manifest.
+
+---
+
+# Usage
+
+Everything below is added by the implementation; the brief above is unchanged.
+
+## Install
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev]'
+```
+
+Python 3.11+ is required. `mp3_32k` needs `ffmpeg` (with LAME) on `PATH`; every
+other path uses `soundfile`/`libsndfile`.
+
+## Quick start: the smoke pipeline
+
+`--smoke` runs all five subcommands on the vendored fixture corpus
+(`fixtures/librispeech-mini/`, 20 LibriSpeech utterances) and a tiny fixture
+model, entirely offline, in well under a minute on CPU:
+
+```bash
+audio-data-value prepare --smoke \
+  && audio-data-value perturb --smoke \
+  && audio-data-value train   --smoke \
+  && audio-data-value eval    --smoke \
+  && audio-data-value analyze --smoke
+```
+
+Each stage prints `SMOKE OK` with its wall clock on success. Outputs land under
+# PROJECT_PLAN.md — `audio-data-value`
+
+Scope source: `README.md`; identifiers (R-*, B-*, I-*) are those of
+`REQUIREMENTS_INTERPRETATION.md` and are referenced, not restated. New
+identifiers introduced by this plan are numbered above the ranges used there
+(B-007+, I-007+) and are stated in full.
+
+---
+
+## 1. Requirement interpretation
+
+Accepted as written: R-001–R-013, B-001–B-006, I-001–I-006, the constraint and
+non-goal lists (REQUIREMENTS_INTERPRETATION §3, §9), and the definition of done
+(§10).
+
+The eight ambiguities in REQUIREMENTS_INTERPRETATION §7 and the eight
+assumptions in §8 are resolved here. Each decision below is binding on all
+later stages; a later stage that wants to change one must record a deviation.
+
+| # | Ambiguity / assumption | Decision | Rationale |
+|---|---|---|---|
+| D-01 | Additive-noise source (§7.1) | **Generated noise only**, in the required path: pink (1/f) and white shaped noise synthesised from a seeded PRNG, plus `babble` synthesised by summing K=8 utterances drawn from a reserved *noise-donor* partition of train-clean-100 that is disjoint from every training pool (I-011). No vendored audio. | Keeps the repo self-contained and license-clean (README Constraints, publishability). Babble-from-donor recovers most of the realism a vendored CC0 set would buy, at zero repo weight. Donor disjointness is what makes it safe. |
+| D-02 | Fixed recipe values (§7.2) | AdamW (β=0.9/0.999, wd=0.0), peak LR 1e-5, linear warmup over 10% of total steps then linear decay to 0, **2 epochs**, per-device batch 8 × grad-accum 2 (effective 16), max audio 30 s, `max_grad_norm` 1.0, label smoothing 0.0, bf16 autocast on CUDA / fp32 on MPS and CPU, gradient checkpointing on. Values live only in `experiments.yaml:recipe` (R-007). | Standard Whisper fine-tuning conventions; fits 16 GB VRAM (§D-03). Epoch-denominated rather than step-denominated so the quantity axis measures "more data" in its natural sense; see RSK-03 for the compute confound this creates and how analysis reports it. |
+| D-03 | LoRA vs full fine-tune (§7.3) | **Full fine-tuning** of all 244 M parameters. Est. peak VRAM ≈ 3.9 GB states (bf16 weights + fp32 master + Adam m/v) + activations under gradient checkpointing at batch 8 ⇒ ≈ 9–11 GB, inside the 16 GB budget. | The experiment measures how *training data quality* propagates into a model. LoRA's reduced capacity damps exactly the effect under study (a low-rank adapter absorbs less label noise), which would bias every axis toward "quality doesn't matter". Full FT is both feasible and scientifically necessary. Applies identically to every cell (I-002). |
+| D-04 | Diversity-axis hours (§7.4) | train-clean-100 is ≈ 100.6 h over 251 speakers, balanced at ≈ 25 min/speaker ⇒ 10 speakers yield ≈ 4.2 h. **Diversity axis is fixed at 4.0 h**, levels `{10 speakers, all speakers}`. 50 h from 10 speakers is arithmetically impossible and the level is removed from the manifest. `prepare` computes achievable hours per (speaker-count, split) at runtime and fails with an actionable message if the manifest over-asks (B-009). | The brief's 50 h × 10-speaker cell cannot exist. Holding hours fixed at 4.0 h and varying only speaker count keeps the axis a clean one-factor contrast; the `all speakers @ 4 h` cell is its own control, so the axis does not depend on the quantity curve for its primary comparison. See RSK-05 for the extrapolation caveat that remains for its clean-hour equivalence. |
+| D-05 | Definition of done, full-grid execution (§7.5) | Done = the full grid is **executable without code edits** and the **smoke grid has actually been executed**. Executing the full grid is an explicit stretch goal (§15), not a completion gate. | The write-up is out of scope (Non-goals); the deliverable this plan is judged on is the pipeline. Real full-grid numbers depend on GPU availability outside this plan's control. |
+| D-06 | R-012 verdict rule (§7.6) | Each hypothesis in `HYPOTHESES.md` declares a target effect (a fitted slope, or ΔWER between two named levels) and a predicted sign. Verdict = **supported** if the 95 % bootstrap CI of the effect excludes 0 *and* its sign matches the prediction; **refuted** if the CI excludes 0 with the opposite sign; **inconclusive** if the CI contains 0 or the required cells are missing. The verdict table also reports the point estimate, the CI, and a `negligible` flag when \|effect\| < 0.5 absolute WER points despite a CI excluding 0. | Directional pre-registration needs a mechanical rule fixed before results exist. The negligible flag separates statistical from practical significance without adding a fourth verdict. |
+| D-07 | Exit codes (§7.7, §8.4) | Stable contract across all subcommands: **0** success (including B-004's warning path), **1** generic runtime failure (download, decode, OOM, out-of-disk), **2** precondition failure (invalid manifest, missing input dataset per B-002, manifest drift per B-008, lock held per B-010, unsupported request per B-009). Asserted by tests (I-016). | B-002 pins 2 to a precondition; generalising that reading gives scripts a usable contract at no cost. |
+| D-08 | `--device auto` (§8.3) | CUDA > MPS > CPU. `--device` requesting an unavailable backend is a precondition failure (exit 2), never a silent downgrade. | §8.3, plus: a silent CPU downgrade on a 30 h grid is a failure disguised as success. |
+| D-09 | Checksums (§8.1) | The manifest declares, per split, the URL and the expected SHA-256 of the tarball. Values are transcribed from OpenSLR's published `md5`/tarball listing into the manifest at authoring time and are versioned; nothing is fetched to decide what "correct" means. | A checksum fetched over the same channel as the artefact verifies nothing. |
+| D-10 | "Same platform" (§8.5) | I-003 bit-reproducibility is guaranteed for `prepare` and `perturb` on the same (OS, CPU arch, Python minor, `soundfile`/`libsndfile`, `lame`/encoder version) tuple; those versions are recorded in each `_COMPLETE` marker. Training is explicitly *not* bit-reproducible across devices (bf16/CUDA kernels); it is seed-reproducible on identical hardware. | Honest scoping. Extending I-003 to training would be a claim we cannot keep. |
+| D-11 | Stress set (§8.6) | Built once by `prepare` into `data/stress/test-clean-snr5/`, read-only from test-clean, cached, never rebuilt per cell, never trained on (I-001, I-010). | §8.6. |
+| D-12 | Smoke corpus (implied by R-009, B-005) | A **vendored fixture corpus** of ≤ 20 LibriSpeech clips (≤ 10 min total, ≤ 12 MB) under `fixtures/librispeech-mini/`, redistributed under LibriSpeech's CC BY 4.0 with attribution in `fixtures/LICENSE` and `NOTICE`. `--smoke` and the whole pytest suite read this corpus; neither ever hits the network. | R-009's "≤ 15 min on CPU on a clean checkout" is unreachable if smoke must first download a 337 MB split, and CI must stay offline. Vendoring real speech (rather than synthesising it) also respects the "no speech synthesis of any kind" non-goal. |
+| D-13 | Perturbed-cell materialisation | **Copy-on-perturb**: a cell whose perturbation does not alter audio bytes (label noise, quantity, diversity) stores a `manifest.jsonl` of references into the immutable pool plus its own transcripts; only acoustic cells materialise new audio. | Cuts cell storage from ≈ 60 GB to ≈ 10 GB inside the 120 GB budget, and makes I-006 easier to hold: a reference-only cell physically cannot mutate a pool. |
+| D-14 | Non-quantity axis hours | Label-noise and acoustic cells are all built from the **25 h** pool; diversity from the 4 h pools (D-04). | One hour level per non-quantity axis keeps the grid at 28 cells while the clean quantity curve supplies the hours-axis needed for clean-hour equivalence. |
+
+**Grid as planned** (28 cells; `experiments.yaml` is the authority, this is its
+intended content):
+
+| Axis | Levels | Hours | Seeds | Cells |
+|---|---|---|---|---|
+| quantity (clean) | 5, 10, 25, 50 h | per level | 0,1,2 | 12 |
+| label_noise | 5 %, 10 %, 20 % | 25 h | 0,1,2 | 9 |
+| acoustic | snr20, snr10, snr5, mp3_32k, ds8k | 25 h | 0 | 5 |
+| diversity | spk10, spk_all | 4 h | 0 | 2 |
+
+Controls: the `quantity/25h` cells are the clean control for label_noise and
+acoustic; `diversity/spk_all` is the control for `diversity/spk10`.
+
+---
+
+## 2. Architecture
+
+Four layers, dependencies pointing strictly downward. Nothing in `domain/`
+imports `torch`, `datasets`, the filesystem, or the CLI.
+
+```
+cli/            argparse entry point, flag parsing, exit-code mapping
+  ↓
+pipeline/       stage orchestration: prepare, perturb, train, eval, analyze
+  ↓        ↘
+domain/        adapters/     pure functions        side-effecting I/O
+               (no I/O)      (torch, HF, soundfile, pyarrow, fs, net)
+  ↓             ↓
+runtime/        seeds, provenance, device selection, logging, markers, locks
+```
+
+| Package | Contains | Never contains |
+|---|---|---|
+| `audio_data_value/domain/` | label-noise corruption, SNR/gain math, pool allocation, QC metric formulas, cell-id derivation, canonical manifest hashing, power-law fit, bootstrap, verdict rule | I/O, torch, randomness not passed in as a seed |
+| `audio_data_value/adapters/` | download+checksum, flac/wav/mp3 decode-encode, parquet read/write, HF model/processor loading, Trainer wiring, figure rendering | policy decisions, grid semantics |
+| `audio_data_value/pipeline/` | the five stages, resumption logic, quarantine policy, summary printing | numerical algorithms |
+| `audio_data_value/runtime/` | `derive_seed`, `_COMPLETE` marker read/write, flock, device selection, provenance capture, structured logging | domain rules |
+| `audio_data_value/manifest.py` | pydantic v2 models for `experiments.yaml`, validation, cell enumeration | defaults that belong in the YAML (R-007) |
+
+Rationale: every hard-to-test thing (determinism of corruption, SNR accuracy,
+CI computation, verdict rule) lives in `domain/` as a pure function over
+explicit seeds, so the test suite in §11 is mostly fast unit and property tests
+with no GPU and no audio files.
+
+---
+
+## 3. Authoritative state
+
+The filesystem is the only authoritative state; no database, no in-memory
+state that survives a stage. Layout per README "Data and state", extended:
+
+| Path | Written by | Mutability | Git |
+|---|---|---|---|
+| `data/raw/<split>/` | prepare | write-once | ignored |
+| `data/pools/<pool-id>/` (`manifest.jsonl`, `qc.parquet`, `_COMPLETE`) | prepare | **immutable** after marker (I-006) | ignored |
+| `data/stress/test-clean-snr5/` | prepare | write-once, read-only (I-010) | ignored |
+| `data/noise_donor/` | prepare | write-once; disjoint from all pools (I-011) | ignored |
+| `data/cells/<cell-id>/` (`manifest.jsonl`, `transcripts.jsonl`, `qc.parquet`, `alignment.jsonl` (R-011), `audio/` only if acoustic, `_COMPLETE`) | perturb | write-once per cell | ignored |
+| `data/quarantine/` | prepare, perturb | append-only | ignored |
+| `runs/<cell-id>/<seed>/` (`checkpoint-last/`, `train_log.jsonl`, `ledger.json` (R-013), `_COMPLETE`, `.lock`) | train | last checkpoint only (pruned) | ignored |
+| `results/rows/<cell>-<seed>-<testset>.parquet` | eval | write-once, atomic (I-013) | ignored |
+| `results/results.parquet` | eval, analyze | derived: compaction of `results/rows/` | ignored |
+| `results/analysis/` (tables, `*.png`, `*.svg`, `*.parquet`) | analyze | regenerated wholesale | **committed** |
+| `experiments.yaml`, `HYPOTHESES.md`, `fixtures/` | human | versioned | committed |
+
+Completion protocol: `_COMPLETE` is a JSON file written last, atomically, after
+`fsync` of its unit's outputs. It carries `{schema_version, manifest_hash,
+unit_params_hash, git_sha, package_versions, platform, output_count,
+output_digest, finished_at}`. Absence ⇒ interrupted ⇒ rebuild. Presence with a
+mismatched `unit_params_hash` ⇒ **drift**, which is a refusal (B-008), not a
+silent rebuild — silently retraining 28 cells because a YAML comment changed is
+worse than an error.
+
+`results.parquet` is a *derived compaction*: `results/rows/*.parquet` is the
+append-only ground truth (one file per cell × seed × test set, written via
+tmp-file + `os.replace`), which is how I-005 is enforced without in-place
+Parquet appends. `analyze` reads the compaction and never writes into `rows/`.
+
+---
+
+## 4. Domain model
+
+| Entity | Key | Fields | Notes |
+|---|---|---|---|
+| `Split` | name | `name, url, sha256, hours, speakers` | raw LibriSpeech split |
+| `Clip` | `clip_id` (LibriSpeech utterance id) | `speaker_id, chapter_id, path, duration_s, transcript` | atom of every dataset |
+| `Pool` | `pool_id` | `hours_target, hours_actual, split, seed, speaker_filter, clip_ids[]` | immutable training pool |
+| `Axis` | `axis` | `quantity \| label_noise \| acoustic \| diversity` | one factor under study |
+| `Level` | `(axis, level)` | axis-specific params (`rate`, `snr_db`, `codec`, `sr_hz`, `n_speakers`) | a point on an axis |
+| `Cell` | `cell_id = f"{axis}-{level}-{hours}h-{params_hash[:8]}"` | `axis, level, pool_id, params, seeds[]` | one grid point |
+| `Recipe` | — | frozen hyperparameters (D-02) | byte-identical across cells (I-002) |
+| `Run` | `(cell_id, seed)` | `checkpoint, train_log, wall_clock_s, device_hours` | one training execution |
+| `ResultRow` | `(cell_id, seed, test_set)` | README schema + `n_ref_words, n_steps, hours_actual` | one eval outcome |
+| `QCRecord` | `(scope, clip_id)` | `snr_db_est, duration_s, silence_ratio, chars_per_second, length_ratio_flag, quarantined, reason` | per pool and per cell (R-008) |
+| `AlignmentRecord` | `(cell_id, clip_id)` | `word_index, original, corrupted, op ∈ {sub,del,ins,keep}` | R-011 audit log |
+| `Hypothesis` | `hyp_id` | `axis, effect_spec, predicted_sign, prose` | parsed from `HYPOTHESES.md` (read-only, I-004) |
+| `Verdict` | `hyp_id` | `estimate, ci_low, ci_high, verdict, negligible` | D-06 |
+
+Seed derivation (single rule, used everywhere):
+`derive_seed(*parts) = int.from_bytes(blake2b(b"\x00".join(canonical_bytes(parts)), digest_size=8))`,
+called as `derive_seed(manifest_hash, cell_id, seed, clip_id)`. Consequence:
+per-clip work is order-independent, so parallel or partial perturbation is
+byte-identical to a serial run (I-007) and resumption cannot change output.
+
+---
+
+## 5. Components and responsibilities
+
+| Component | Responsibility | Key inputs → outputs | Purity |
+|---|---|---|---|
+| `cli.main` | flag parsing, `--manifest/--cell/--seed/--smoke/--device/--workers/--force`, exception→exit-code mapping (D-07) | argv → exit code | impure |
+| `manifest` | pydantic v2 schema, load-time validation with field paths (B-007), canonical serialisation, `manifest_hash`, cell enumeration | YAML → `Manifest`, `list[Cell]` | pure after read |
+| `runtime.provenance` | git SHA (+dirty flag), package versions, platform, device | — → dict on every row and marker (R-010) | impure |
+| `runtime.markers` | atomic write/read of `_COMPLETE`, drift detection | path, params hash → status ∈ {missing, complete, drift} | impure |
+| `runtime.locks` | per-unit `flock` on `.lock`, refuse-on-contention (B-010) | path → context manager | impure |
+| `runtime.device` | D-08 resolution, torch determinism flags, `PYTHONHASHSEED` | `--device` → `torch.device` | impure |
+| `adapters.download` | fetch, resume-safe temp download, SHA-256 verify, extract | `Split` → `data/raw/` | impure |
+| `adapters.audio` | decode flac/wav/mp3, encode mp3 32 kbps, resample 16k↔8k, write wav/flac | path ↔ ndarray | impure |
+| `domain.qc` | SNR estimate (percentile energy-based), silence ratio (frame energy vs. −40 dBFS), duration, length-ratio flag | ndarray, transcript → `QCRecord` | pure |
+| `domain.pools` | speaker-balanced, hour-targeted clip selection under a seed; achievable-hours computation (D-04) | `Split` index, target → `Pool` | pure |
+| `domain.labelnoise` | word-level sub/del/ins at a target rate; emits `AlignmentRecord`s | transcript, rate, seed → transcript, alignment | pure |
+| `domain.acoustic` | gain solving for a target SNR; noise generation (pink/white/babble mix); resample plan; codec plan | ndarray, params, seed → ndarray | pure (given donor audio passed in) |
+| `domain.cells` | cell-id derivation, params hashing, cell↔pool binding | `Manifest` → `Cell` | pure |
+| `domain.stats` | power-law fit (log-log OLS on `WER = a·H^b`), bootstrap over (seed, clip) with a derived seed, clean-hour equivalence inversion, D-06 verdict rule | `ResultRow[]` → tables | pure |
+| `pipeline.prepare` | R-001, R-008, stress set, donor partition, quarantine, summary table (B-001) | manifest → pools | impure |
+| `pipeline.perturb` | R-002, D-13 copy-on-perturb, per-cell QC, alignment log | cell → `data/cells/` | impure |
+| `pipeline.train` | R-003, B-002 precondition, resume, checkpoint pruning, ledger | cell, seed → `runs/` | impure |
+| `pipeline.eval` | R-004, jiwer WER/CER on 3 test sets, atomic row write, compaction | run → `results/rows/` | impure |
+| `pipeline.analyze` | R-005, R-012, B-004 missing-cell warning, figures PNG+SVG + backing Parquet | `results.parquet` → `results/analysis/` | impure |
+
+---
+
+## 6. Data flow
+
+```
+experiments.yaml ──validate──► Manifest ──hash──► manifest_hash ─┐
+                                   │                             │
+OpenSLR tarballs ──sha256──► data/raw/<split>/                   │ (into every
+                                   │                             │  marker & row)
+              ┌────────────────────┼─────────────────┐           │
+        prepare│                   │                 │           │
+              ▼                    ▼                 ▼           │
+      data/pools/<pool>/    data/stress/…     data/noise_donor/   │
+      (+qc.parquet)         (read-only)       (disjoint)          │
+              │                    │                 │           │
+        perturb│  ◄────────────────┼─────────────────┘           │
+              ▼                    │  (donor audio for babble)   │
+      data/cells/<cell>/ (refs or new audio, transcripts, qc, alignment)
+              │                    │                             │
+         train│                    │                             │
+              ▼                    │                             │
+      runs/<cell>/<seed>/checkpoint-last                         │
+              │                    │                             │
+          eval│◄───────────────────┘  (test-clean, test-other, stress)
+              ▼                                                  │
+      results/rows/*.parquet ──compact──► results/results.parquet ◄┘
+              │
+       analyze│  + HYPOTHESES.md (read-only)
+              ▼
+      results/analysis/{dose_response_<axis>.{png,svg,parquet},
+                        clean_hour_equivalence.{csv,parquet},
+                        hypothesis_verdicts.{md,parquet}, summary.md}
+```
+
+Idempotence: each arrow is guarded by a `_COMPLETE` marker on its target, so
+any prefix of the pipeline can be re-run at no cost and any interrupted unit is
+rebuilt (R-006). No stage reads state produced by a *later* stage.
+
+---
+
+## 7. Observable behaviors
+
+B-001 – B-006 are as specified in REQUIREMENTS_INTERPRETATION §4 and are not
+restated. This plan adds:
+
+| ID | Trigger | Expected observable result | Failure behavior | Verification |
+|---|---|---|---|---|
+| B-007 | Any subcommand with a malformed `experiments.yaml` | Refuses before any work; message names the YAML field path, the received value, and the expected type/range | exit 2, nothing written | `test_manifest_validation.py` (auto); MC-01 (manual) |
+| B-008 | Re-running a stage whose `_COMPLETE` marker records a different `manifest_hash`/`unit_params_hash` than the current manifest | Refuses that unit; names the unit, both hashes, the changed field(s), and instructs `--force` to rebuild | exit 2, existing outputs untouched | `test_drift.py` |
+| B-009 | Manifest requests more hours than a split can supply for the requested speaker count (e.g. 50 h from 10 speakers) | Refuses at `prepare` planning time; prints achievable maximum (hours, speakers) for that split | exit 2, no pool written | `test_pools_capacity.py` |
+| B-010 | Second concurrent invocation on the same cell/run | Refuses immediately, names the holding PID, host, and lock path | exit 2, first invocation unaffected | `test_locks.py` |
+| B-011 | `audio-data-value perturb --manifest …` (all cells) | Builds every missing cell dataset, skips complete ones with one log line each, prints a table (cell, kind, clips, hours, quarantined, MB on disk) | per-cell failure quarantines or aborts that cell only; exit 1 if any cell aborted, after attempting all others | `test_perturb_integration.py`; MC-04 |
+| B-012 | `audio-data-value eval --cell <id> --seed <s>` with no trained checkpoint | Refuses; names the missing run and the `train` command that creates it | exit 2, no row written | `test_eval_guard.py` |
+| B-013 | `--device cuda` on a machine without CUDA | Refuses; names available devices | exit 2 | `test_device.py` |
+| B-014 | Any stage, on completion | Prints a one-line provenance footer: git SHA (+`-dirty`), manifest hash, device, wall clock; identical content lands in markers/rows (R-010) | — | `test_provenance.py`; MC-02 |
+| B-015 | `analyze` when `HYPOTHESES.md` is absent or unparseable | Emits all other outputs; prints a warning; omits `hypothesis_verdicts.*`; exit 0 | — | `test_analyze_no_hypotheses.py` |
+| B-016 | `train` completing a cell | Prunes all checkpoints but the last; prints checkpoint path and bytes retained | pruning failure is a warning, not a run failure | `test_checkpoint_pruning.py` |
+
+---
+
+## 8. Domain invariants
+
+| ID | Invariant | Scope | Enforcement point | Automated test | Violation impact |
+|---|---|---|---|---|---|
+| I-001 | test-clean, test-other and dev-clean are never perturbed, subsetted, or trained on; the stress set is a derived read-only copy of test-clean | whole pipeline | `pipeline.prepare` builds test/dev/stress outside the pool tree; `domain.pools` rejects any non-train split as a pool source; `pipeline.train` asserts its dataset root is under `data/cells/` | `test_no_test_leakage.py` (asserts pool ∩ test-set clip ids = ∅ for all cells; asserts pool source split ∈ train splits) | All results invalid |
+| I-002 | Every cell trains with byte-identical recipe hyperparameters; only data and seed differ | train | `pipeline.train` hashes the resolved recipe and writes `recipe_hash` into marker and row; refuses if it differs from any prior completed run of this manifest | `test_recipe_identical.py` (enumerate all cells, assert one distinct `recipe_hash`) | Cross-cell comparisons invalid |
+| I-003 | For fixed (manifest, seed) on one platform (D-10), `prepare` and `perturb` outputs are bit-reproducible | prepare, perturb | all randomness via `derive_seed`; sorted, canonical JSONL emission; fixed encoder settings | `test_determinism.py` (run twice into two trees, compare SHA-256 of every output file) | Resumability and audit trail break |
+| I-004 | `HYPOTHESES.md` is committed before the first `analyze` output exists and `analyze` never edits it | analyze | `analyze` opens it `"r"` only; asserts its git-tracked commit is an ancestor of HEAD and predates any file in `results/analysis/` | `test_hypotheses_readonly.py` (mode + mtime + no-write assertion) | Pre-registration claim is false |
+| I-005 | A results row exists only for a completed evaluation; no partial rows | eval | row written to `*.tmp` then `os.replace` into `results/rows/`, after WER/CER for the whole test set is computed | `test_eval_atomicity.py` (kill mid-eval; assert no row, then rerun completes) | Curves computed from garbage |
+| I-006 | Pools are immutable after `prepare`; `perturb` writes only new cell directories | perturb | pool dirs `chmod a-w` after marker; `perturb` opens pool files read-only; D-13 reference-only cells cannot write audio | `test_pool_immutable.py` (digest pool tree before/after a full perturb) | Silent cross-contamination of cells |
+| I-007 | Perturbation output is independent of processing order, worker count, and resumption point | perturb | per-clip `derive_seed(manifest_hash, cell_id, seed, clip_id)`; no shared RNG state | `test_order_independence.py` (workers=1 vs 4, shuffled input order, partial-then-resume ⇒ identical digests) | Determinism claim (I-003) is unverifiable in practice |
+| I-008 | A `_COMPLETE` marker is written last, atomically, and only after its unit's outputs are durable | all stages | `runtime.markers.finalize()` fsyncs outputs and the directory before `os.replace` of the marker | `test_marker_protocol.py` (crash injection at each write point ⇒ never a marker without complete outputs) | Interrupted work is silently treated as done |
+| I-009 | A unit with a marker whose `manifest_hash`/`unit_params_hash` differs from the current manifest is never used or silently rebuilt | all stages | drift check at unit start (B-008) | `test_drift.py` | Results mix incompatible configurations |
+| I-010 | The stress set is built exactly once from test-clean and is never regenerated, mutated, or used for training | prepare, eval | built under `data/stress/`, `chmod a-w`, marker-guarded; `eval` opens read-only | `test_stress_set.py` | Stress-set WER not comparable across cells |
+| I-011 | Noise-donor clips are disjoint from every pool, every cell, and every test/dev split | prepare, perturb | donor partition selected first from train-clean-100 and excluded from the pool candidate index | `test_donor_disjoint.py` | Babble noise leaks training/eval audio; SNR results contaminated |
+| I-012 | Achieved SNR of an acoustic cell is within ±1 dB of the manifest target | perturb | `domain.acoustic` solves the noise gain analytically from measured active-speech power; per-clip achieved SNR recorded in `qc.parquet` | `test_snr_accuracy.py` (synthetic fixtures, property test over targets) | The acoustic axis measures an unknown dose |
+| I-013 | `results/rows/` is append-only and write-once per (cell, seed, test_set); re-eval refuses unless `--force` | eval | existence check + `os.replace` into a name that encodes the key | `test_results_append_only.py` | Duplicate/overwritten rows silently change every curve |
+| I-014 | `train`, `eval`, `analyze` perform no network I/O | those stages | `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` set by the runtime for these stages; model presence checked as a precondition | `test_offline.py` (socket-blocking fixture around a smoke train/eval/analyze) | Long runs fail mid-flight; offline constraint violated |
+| I-015 | Realised label-noise rate is within ±1 percentage point of the target, and `alignment.jsonl` reconstructs the corrupted transcript from the original exactly | perturb | `domain.labelnoise` counts operations against word count; alignment emitted in the same pass | `test_labelnoise_rate.py`, `test_alignment_replay.py` | The label-noise axis measures an unknown dose; R-011 audit is worthless |
+| I-016 | Exit codes follow D-07 for every subcommand and every documented failure path | cli | single exception→code mapping in `cli.main`; no bare `sys.exit` elsewhere | `test_exit_codes.py` (parametrised over B-001…B-016 failure paths) | Automation cannot distinguish "bad input" from "crashed" |
+| I-017 | The committed tree contains no credentials and no absolute local paths | repo | pre-commit + test scanning tracked files | `test_publishable.py` | Repo cannot be published (README Constraints) |
+| I-018 | `analyze` output is a pure function of `results.parquet` + `HYPOTHESES.md` + manifest | analyze | analyze reads no other state; figures regenerated wholesale into a temp dir then swapped | `test_analyze_pure.py` (regenerate twice; compare backing Parquet exactly, images by data digest) | Published figures are not reproducible from published data (R-005) |
+
+I-001–I-006 are EXISTING (from README). I-007–I-018 are NEW. None RELAXED or
+REMOVED; the one requirement *reduction* in this plan is D-04's removal of an
+arithmetically impossible manifest level, which is a scope correction requiring
+human approval at the Stage-1 gate.
+
+---
+
+## 9. Failure handling
+
+| Condition | Detected at | Behaviour | Exit | Cleanup |
+|---|---|---|---|---|
+| Invalid manifest | load, before any work | field path + expected type (B-007) | 2 | none needed |
+| Download failure / checksum mismatch | prepare | fail that split; other splits proceed; pool depending on it is not marked complete | 1 | partial tarball + partial extraction deleted |
+| Undecodable clip | prepare, perturb | quarantine to `data/quarantine/`, QC row with `reason`, run continues, count in summary (B-006) | 0 | — |
+| Quarantine rate > manifest `max_quarantine_frac` (default 0.01) for a unit | prepare, perturb | abort that unit as a data-integrity failure rather than silently shrinking a pool | 1 | unit's outputs removed, no marker |
+| Missing cell dataset at `train` | train precondition | B-002 message | 2 | no `runs/` dir created |
+| Missing checkpoint at `eval` | eval precondition | B-012 message | 2 | no row |
+| Interrupted training | next `train` | resume from `checkpoint-last` if the marker is absent but a checkpoint is valid; else restart that cell cleanly (B-003) | 0 | stale optimiser state discarded on invalid checkpoint |
+| Marker drift | any stage | B-008 refusal | 2 | outputs untouched |
+| Concurrent invocation | any stage | B-010 refusal | 2 | — |
+| CUDA OOM | train | one automatic retry with gradient checkpointing forced on and per-device batch halved *only if* grad-accum is doubled to preserve the effective batch (I-002 preserved); if it fails again, abort the cell naming the OOM | 1 | partial checkpoint dir removed |
+| Out of disk | any stage | fail loudly naming the path and bytes required; marker protocol guarantees rebuild | 1 | partial unit removed |
+| Missing cells at `analyze` | analyze | explicit list of missing cells, warning, no interpolation (B-004) | 0 | — |
+| Missing/unparseable `HYPOTHESES.md` | analyze | B-015 | 0 | — |
+| Requested device unavailable | cli | B-013 | 2 | — |
+| Under-determined fit (<3 hour levels for a power law) | analyze | emit the table, omit the fit, warn, mark dependent hypotheses `inconclusive` | 0 | — |
+
+Global rule: any unhandled exception is logged with its unit id and mapped to
+exit 1; no stage ever writes a `_COMPLETE` marker on an exception path.
+
+---
+
+## 10. Concurrency model
+
+Single process per unit of work; parallelism only where determinism is
+provable.
+
+| Level | Model | Determinism basis |
+|---|---|---|
+| Across processes | advisory `flock` on `.lock` per pool/cell/run; second invocation refused (B-010) | mutual exclusion |
+| `prepare`, `perturb` | `ProcessPoolExecutor(max_workers=--workers, default=min(8, cpu_count))` over clips | per-clip `derive_seed` (I-007); results collected and written in sorted `clip_id` order |
+| `train` | single device, single process (Non-goal: no multi-GPU); `DataLoader(num_workers=2, worker_init_fn=derive_seed(...), generator=seeded)` | seeded sampler + worker seeding; `torch.use_deterministic_algorithms(True, warn_only=True)`, `cudnn.deterministic=True`, `cublas_workspace_config` set |
+| `eval` | single process, batched greedy decoding, batch order fixed by sorted `clip_id` | no sampling (`num_beams=1`, `do_sample=False`, temperature 0) |
+| `analyze` | single process; bootstrap resampling vectorised under `derive_seed(manifest_hash, "bootstrap", hyp_id)` | seeded RNG, fixed resample count |
+| Across cells | the user may run cells on separate machines/shells; per-cell locks and per-key row files make this safe | write-once row keys (I-013) |
+
+No shared mutable state, no threads in domain code, no global RNG use anywhere
+(`random`/`np.random` module-level functions are banned by a lint rule; only
+explicitly constructed `Generator`s are allowed).
+
+---
+
+exec
+/bin/zsh -lc "sed -n '1,220p' PROJECT_PLAN.md; sed -n '221,460p' PROJECT_PLAN.md; sed -n '180,430p' README.md" in /Users/brian/src/david.ai
+ succeeded in 0ms:
+# PROJECT_PLAN.md — `audio-data-value`
+
+Scope source: `README.md`; identifiers (R-*, B-*, I-*) are those of
+`REQUIREMENTS_INTERPRETATION.md` and are referenced, not restated. New
+identifiers introduced by this plan are numbered above the ranges used there
+(B-007+, I-007+) and are stated in full.
+
+---
+
+## 1. Requirement interpretation
+
+Accepted as written: R-001–R-013, B-001–B-006, I-001–I-006, the constraint and
+non-goal lists (REQUIREMENTS_INTERPRETATION §3, §9), and the definition of done
+(§10).
+
+The eight ambiguities in REQUIREMENTS_INTERPRETATION §7 and the eight
+assumptions in §8 are resolved here. Each decision below is binding on all
+later stages; a later stage that wants to change one must record a deviation.
+
+| # | Ambiguity / assumption | Decision | Rationale |
+|---|---|---|---|
+| D-01 | Additive-noise source (§7.1) | **Generated noise only**, in the required path: pink (1/f) and white shaped noise synthesised from a seeded PRNG, plus `babble` synthesised by summing K=8 utterances drawn from a reserved *noise-donor* partition of train-clean-100 that is disjoint from every training pool (I-011). No vendored audio. | Keeps the repo self-contained and license-clean (README Constraints, publishability). Babble-from-donor recovers most of the realism a vendored CC0 set would buy, at zero repo weight. Donor disjointness is what makes it safe. |
+| D-02 | Fixed recipe values (§7.2) | AdamW (β=0.9/0.999, wd=0.0), peak LR 1e-5, linear warmup over 10% of total steps then linear decay to 0, **2 epochs**, per-device batch 8 × grad-accum 2 (effective 16), max audio 30 s, `max_grad_norm` 1.0, label smoothing 0.0, bf16 autocast on CUDA / fp32 on MPS and CPU, gradient checkpointing on. Values live only in `experiments.yaml:recipe` (R-007). | Standard Whisper fine-tuning conventions; fits 16 GB VRAM (§D-03). Epoch-denominated rather than step-denominated so the quantity axis measures "more data" in its natural sense; see RSK-03 for the compute confound this creates and how analysis reports it. |
+| D-03 | LoRA vs full fine-tune (§7.3) | **Full fine-tuning** of all 244 M parameters. Est. peak VRAM ≈ 3.9 GB states (bf16 weights + fp32 master + Adam m/v) + activations under gradient checkpointing at batch 8 ⇒ ≈ 9–11 GB, inside the 16 GB budget. | The experiment measures how *training data quality* propagates into a model. LoRA's reduced capacity damps exactly the effect under study (a low-rank adapter absorbs less label noise), which would bias every axis toward "quality doesn't matter". Full FT is both feasible and scientifically necessary. Applies identically to every cell (I-002). |
+| D-04 | Diversity-axis hours (§7.4) | train-clean-100 is ≈ 100.6 h over 251 speakers, balanced at ≈ 25 min/speaker ⇒ 10 speakers yield ≈ 4.2 h. **Diversity axis is fixed at 4.0 h**, levels `{10 speakers, all speakers}`. 50 h from 10 speakers is arithmetically impossible and the level is removed from the manifest. `prepare` computes achievable hours per (speaker-count, split) at runtime and fails with an actionable message if the manifest over-asks (B-009). | The brief's 50 h × 10-speaker cell cannot exist. Holding hours fixed at 4.0 h and varying only speaker count keeps the axis a clean one-factor contrast; the `all speakers @ 4 h` cell is its own control, so the axis does not depend on the quantity curve for its primary comparison. See RSK-05 for the extrapolation caveat that remains for its clean-hour equivalence. |
+| D-05 | Definition of done, full-grid execution (§7.5) | Done = the full grid is **executable without code edits** and the **smoke grid has actually been executed**. Executing the full grid is an explicit stretch goal (§15), not a completion gate. | The write-up is out of scope (Non-goals); the deliverable this plan is judged on is the pipeline. Real full-grid numbers depend on GPU availability outside this plan's control. |
+| D-06 | R-012 verdict rule (§7.6) | Each hypothesis in `HYPOTHESES.md` declares a target effect (a fitted slope, or ΔWER between two named levels) and a predicted sign. Verdict = **supported** if the 95 % bootstrap CI of the effect excludes 0 *and* its sign matches the prediction; **refuted** if the CI excludes 0 with the opposite sign; **inconclusive** if the CI contains 0 or the required cells are missing. The verdict table also reports the point estimate, the CI, and a `negligible` flag when \|effect\| < 0.5 absolute WER points despite a CI excluding 0. | Directional pre-registration needs a mechanical rule fixed before results exist. The negligible flag separates statistical from practical significance without adding a fourth verdict. |
+| D-07 | Exit codes (§7.7, §8.4) | Stable contract across all subcommands: **0** success (including B-004's warning path), **1** generic runtime failure (download, decode, OOM, out-of-disk), **2** precondition failure (invalid manifest, missing input dataset per B-002, manifest drift per B-008, lock held per B-010, unsupported request per B-009). Asserted by tests (I-016). | B-002 pins 2 to a precondition; generalising that reading gives scripts a usable contract at no cost. |
+| D-08 | `--device auto` (§8.3) | CUDA > MPS > CPU. `--device` requesting an unavailable backend is a precondition failure (exit 2), never a silent downgrade. | §8.3, plus: a silent CPU downgrade on a 30 h grid is a failure disguised as success. |
+| D-09 | Checksums (§8.1) | The manifest declares, per split, the URL and the expected SHA-256 of the tarball. Values are transcribed from OpenSLR's published `md5`/tarball listing into the manifest at authoring time and are versioned; nothing is fetched to decide what "correct" means. | A checksum fetched over the same channel as the artefact verifies nothing. |
+| D-10 | "Same platform" (§8.5) | I-003 bit-reproducibility is guaranteed for `prepare` and `perturb` on the same (OS, CPU arch, Python minor, `soundfile`/`libsndfile`, `lame`/encoder version) tuple; those versions are recorded in each `_COMPLETE` marker. Training is explicitly *not* bit-reproducible across devices (bf16/CUDA kernels); it is seed-reproducible on identical hardware. | Honest scoping. Extending I-003 to training would be a claim we cannot keep. |
+| D-11 | Stress set (§8.6) | Built once by `prepare` into `data/stress/test-clean-snr5/`, read-only from test-clean, cached, never rebuilt per cell, never trained on (I-001, I-010). | §8.6. |
+| D-12 | Smoke corpus (implied by R-009, B-005) | A **vendored fixture corpus** of ≤ 20 LibriSpeech clips (≤ 10 min total, ≤ 12 MB) under `fixtures/librispeech-mini/`, redistributed under LibriSpeech's CC BY 4.0 with attribution in `fixtures/LICENSE` and `NOTICE`. `--smoke` and the whole pytest suite read this corpus; neither ever hits the network. | R-009's "≤ 15 min on CPU on a clean checkout" is unreachable if smoke must first download a 337 MB split, and CI must stay offline. Vendoring real speech (rather than synthesising it) also respects the "no speech synthesis of any kind" non-goal. |
+| D-13 | Perturbed-cell materialisation | **Copy-on-perturb**: a cell whose perturbation does not alter audio bytes (label noise, quantity, diversity) stores a `manifest.jsonl` of references into the immutable pool plus its own transcripts; only acoustic cells materialise new audio. | Cuts cell storage from ≈ 60 GB to ≈ 10 GB inside the 120 GB budget, and makes I-006 easier to hold: a reference-only cell physically cannot mutate a pool. |
+| D-14 | Non-quantity axis hours | Label-noise and acoustic cells are all built from the **25 h** pool; diversity from the 4 h pools (D-04). | One hour level per non-quantity axis keeps the grid at 28 cells while the clean quantity curve supplies the hours-axis needed for clean-hour equivalence. |
+
+**Grid as planned** (28 cells; `experiments.yaml` is the authority, this is its
+intended content):
+
+| Axis | Levels | Hours | Seeds | Cells |
+|---|---|---|---|---|
+| quantity (clean) | 5, 10, 25, 50 h | per level | 0,1,2 | 12 |
+| label_noise | 5 %, 10 %, 20 % | 25 h | 0,1,2 | 9 |
+| acoustic | snr20, snr10, snr5, mp3_32k, ds8k | 25 h | 0 | 5 |
+| diversity | spk10, spk_all | 4 h | 0 | 2 |
+
+Controls: the `quantity/25h` cells are the clean control for label_noise and
+acoustic; `diversity/spk_all` is the control for `diversity/spk10`.
+
+---
+
+## 2. Architecture
+
+Four layers, dependencies pointing strictly downward. Nothing in `domain/`
+imports `torch`, `datasets`, the filesystem, or the CLI.
+
+```
+cli/            argparse entry point, flag parsing, exit-code mapping
+  ↓
+pipeline/       stage orchestration: prepare, perturb, train, eval, analyze
+  ↓        ↘
+domain/        adapters/     pure functions        side-effecting I/O
+               (no I/O)      (torch, HF, soundfile, pyarrow, fs, net)
+  ↓             ↓
+runtime/        seeds, provenance, device selection, logging, markers, locks
+```
+
+| Package | Contains | Never contains |
+|---|---|---|
+| `audio_data_value/domain/` | label-noise corruption, SNR/gain math, pool allocation, QC metric formulas, cell-id derivation, canonical manifest hashing, power-law fit, bootstrap, verdict rule | I/O, torch, randomness not passed in as a seed |
+| `audio_data_value/adapters/` | download+checksum, flac/wav/mp3 decode-encode, parquet read/write, HF model/processor loading, Trainer wiring, figure rendering | policy decisions, grid semantics |
+| `audio_data_value/pipeline/` | the five stages, resumption logic, quarantine policy, summary printing | numerical algorithms |
+| `audio_data_value/runtime/` | `derive_seed`, `_COMPLETE` marker read/write, flock, device selection, provenance capture, structured logging | domain rules |
+| `audio_data_value/manifest.py` | pydantic v2 models for `experiments.yaml`, validation, cell enumeration | defaults that belong in the YAML (R-007) |
+
+Rationale: every hard-to-test thing (determinism of corruption, SNR accuracy,
+CI computation, verdict rule) lives in `domain/` as a pure function over
+explicit seeds, so the test suite in §11 is mostly fast unit and property tests
+with no GPU and no audio files.
+
+---
+
+## 3. Authoritative state
+
+The filesystem is the only authoritative state; no database, no in-memory
+state that survives a stage. Layout per README "Data and state", extended:
+
+| Path | Written by | Mutability | Git |
+|---|---|---|---|
+| `data/raw/<split>/` | prepare | write-once | ignored |
+| `data/pools/<pool-id>/` (`manifest.jsonl`, `qc.parquet`, `_COMPLETE`) | prepare | **immutable** after marker (I-006) | ignored |
+| `data/stress/test-clean-snr5/` | prepare | write-once, read-only (I-010) | ignored |
+| `data/noise_donor/` | prepare | write-once; disjoint from all pools (I-011) | ignored |
+| `data/cells/<cell-id>/` (`manifest.jsonl`, `transcripts.jsonl`, `qc.parquet`, `alignment.jsonl` (R-011), `audio/` only if acoustic, `_COMPLETE`) | perturb | write-once per cell | ignored |
+| `data/quarantine/` | prepare, perturb | append-only | ignored |
+| `runs/<cell-id>/<seed>/` (`checkpoint-last/`, `train_log.jsonl`, `ledger.json` (R-013), `_COMPLETE`, `.lock`) | train | last checkpoint only (pruned) | ignored |
+| `results/rows/<cell>-<seed>-<testset>.parquet` | eval | write-once, atomic (I-013) | ignored |
+| `results/results.parquet` | eval, analyze | derived: compaction of `results/rows/` | ignored |
+| `results/analysis/` (tables, `*.png`, `*.svg`, `*.parquet`) | analyze | regenerated wholesale | **committed** |
+| `experiments.yaml`, `HYPOTHESES.md`, `fixtures/` | human | versioned | committed |
+
+Completion protocol: `_COMPLETE` is a JSON file written last, atomically, after
+`fsync` of its unit's outputs. It carries `{schema_version, manifest_hash,
+unit_params_hash, git_sha, package_versions, platform, output_count,
+output_digest, finished_at}`. Absence ⇒ interrupted ⇒ rebuild. Presence with a
+mismatched `unit_params_hash` ⇒ **drift**, which is a refusal (B-008), not a
+silent rebuild — silently retraining 28 cells because a YAML comment changed is
+worse than an error.
+
+`results.parquet` is a *derived compaction*: `results/rows/*.parquet` is the
+append-only ground truth (one file per cell × seed × test set, written via
+tmp-file + `os.replace`), which is how I-005 is enforced without in-place
+Parquet appends. `analyze` reads the compaction and never writes into `rows/`.
+
+---
+
+## 4. Domain model
+
+| Entity | Key | Fields | Notes |
+|---|---|---|---|
+| `Split` | name | `name, url, sha256, hours, speakers` | raw LibriSpeech split |
+| `Clip` | `clip_id` (LibriSpeech utterance id) | `speaker_id, chapter_id, path, duration_s, transcript` | atom of every dataset |
+| `Pool` | `pool_id` | `hours_target, hours_actual, split, seed, speaker_filter, clip_ids[]` | immutable training pool |
+| `Axis` | `axis` | `quantity \| label_noise \| acoustic \| diversity` | one factor under study |
+| `Level` | `(axis, level)` | axis-specific params (`rate`, `snr_db`, `codec`, `sr_hz`, `n_speakers`) | a point on an axis |
+| `Cell` | `cell_id = f"{axis}-{level}-{hours}h-{params_hash[:8]}"` | `axis, level, pool_id, params, seeds[]` | one grid point |
+| `Recipe` | — | frozen hyperparameters (D-02) | byte-identical across cells (I-002) |
+| `Run` | `(cell_id, seed)` | `checkpoint, train_log, wall_clock_s, device_hours` | one training execution |
+| `ResultRow` | `(cell_id, seed, test_set)` | README schema + `n_ref_words, n_steps, hours_actual` | one eval outcome |
+| `QCRecord` | `(scope, clip_id)` | `snr_db_est, duration_s, silence_ratio, chars_per_second, length_ratio_flag, quarantined, reason` | per pool and per cell (R-008) |
+| `AlignmentRecord` | `(cell_id, clip_id)` | `word_index, original, corrupted, op ∈ {sub,del,ins,keep}` | R-011 audit log |
+| `Hypothesis` | `hyp_id` | `axis, effect_spec, predicted_sign, prose` | parsed from `HYPOTHESES.md` (read-only, I-004) |
+| `Verdict` | `hyp_id` | `estimate, ci_low, ci_high, verdict, negligible` | D-06 |
+
+Seed derivation (single rule, used everywhere):
+`derive_seed(*parts) = int.from_bytes(blake2b(b"\x00".join(canonical_bytes(parts)), digest_size=8))`,
+called as `derive_seed(manifest_hash, cell_id, seed, clip_id)`. Consequence:
+per-clip work is order-independent, so parallel or partial perturbation is
+byte-identical to a serial run (I-007) and resumption cannot change output.
+
+---
+
+## 5. Components and responsibilities
+
+| Component | Responsibility | Key inputs → outputs | Purity |
+|---|---|---|---|
+| `cli.main` | flag parsing, `--manifest/--cell/--seed/--smoke/--device/--workers/--force`, exception→exit-code mapping (D-07) | argv → exit code | impure |
+| `manifest` | pydantic v2 schema, load-time validation with field paths (B-007), canonical serialisation, `manifest_hash`, cell enumeration | YAML → `Manifest`, `list[Cell]` | pure after read |
+| `runtime.provenance` | git SHA (+dirty flag), package versions, platform, device | — → dict on every row and marker (R-010) | impure |
+| `runtime.markers` | atomic write/read of `_COMPLETE`, drift detection | path, params hash → status ∈ {missing, complete, drift} | impure |
+| `runtime.locks` | per-unit `flock` on `.lock`, refuse-on-contention (B-010) | path → context manager | impure |
+| `runtime.device` | D-08 resolution, torch determinism flags, `PYTHONHASHSEED` | `--device` → `torch.device` | impure |
+| `adapters.download` | fetch, resume-safe temp download, SHA-256 verify, extract | `Split` → `data/raw/` | impure |
+| `adapters.audio` | decode flac/wav/mp3, encode mp3 32 kbps, resample 16k↔8k, write wav/flac | path ↔ ndarray | impure |
+| `domain.qc` | SNR estimate (percentile energy-based), silence ratio (frame energy vs. −40 dBFS), duration, length-ratio flag | ndarray, transcript → `QCRecord` | pure |
+| `domain.pools` | speaker-balanced, hour-targeted clip selection under a seed; achievable-hours computation (D-04) | `Split` index, target → `Pool` | pure |
+| `domain.labelnoise` | word-level sub/del/ins at a target rate; emits `AlignmentRecord`s | transcript, rate, seed → transcript, alignment | pure |
+| `domain.acoustic` | gain solving for a target SNR; noise generation (pink/white/babble mix); resample plan; codec plan | ndarray, params, seed → ndarray | pure (given donor audio passed in) |
+| `domain.cells` | cell-id derivation, params hashing, cell↔pool binding | `Manifest` → `Cell` | pure |
+| `domain.stats` | power-law fit (log-log OLS on `WER = a·H^b`), bootstrap over (seed, clip) with a derived seed, clean-hour equivalence inversion, D-06 verdict rule | `ResultRow[]` → tables | pure |
+| `pipeline.prepare` | R-001, R-008, stress set, donor partition, quarantine, summary table (B-001) | manifest → pools | impure |
+| `pipeline.perturb` | R-002, D-13 copy-on-perturb, per-cell QC, alignment log | cell → `data/cells/` | impure |
+| `pipeline.train` | R-003, B-002 precondition, resume, checkpoint pruning, ledger | cell, seed → `runs/` | impure |
+| `pipeline.eval` | R-004, jiwer WER/CER on 3 test sets, atomic row write, compaction | run → `results/rows/` | impure |
+| `pipeline.analyze` | R-005, R-012, B-004 missing-cell warning, figures PNG+SVG + backing Parquet | `results.parquet` → `results/analysis/` | impure |
+
+---
+
+## 6. Data flow
+
+```
+experiments.yaml ──validate──► Manifest ──hash──► manifest_hash ─┐
+                                   │                             │
+OpenSLR tarballs ──sha256──► data/raw/<split>/                   │ (into every
+                                   │                             │  marker & row)
+              ┌────────────────────┼─────────────────┐           │
+        prepare│                   │                 │           │
+              ▼                    ▼                 ▼           │
+      data/pools/<pool>/    data/stress/…     data/noise_donor/   │
+      (+qc.parquet)         (read-only)       (disjoint)          │
+              │                    │                 │           │
+        perturb│  ◄────────────────┼─────────────────┘           │
+              ▼                    │  (donor audio for babble)   │
+      data/cells/<cell>/ (refs or new audio, transcripts, qc, alignment)
+              │                    │                             │
+         train│                    │                             │
+              ▼                    │                             │
+      runs/<cell>/<seed>/checkpoint-last                         │
+              │                    │                             │
+          eval│◄───────────────────┘  (test-clean, test-other, stress)
+              ▼                                                  │
+      results/rows/*.parquet ──compact──► results/results.parquet ◄┘
+              │
+       analyze│  + HYPOTHESES.md (read-only)
+              ▼
+      results/analysis/{dose_response_<axis>.{png,svg,parquet},
+                        clean_hour_equivalence.{csv,parquet},
+                        hypothesis_verdicts.{md,parquet}, summary.md}
+```
+
+Idempotence: each arrow is guarded by a `_COMPLETE` marker on its target, so
+any prefix of the pipeline can be re-run at no cost and any interrupted unit is
+rebuilt (R-006). No stage reads state produced by a *later* stage.
+
+---
+
+## 7. Observable behaviors
+
+B-001 – B-006 are as specified in REQUIREMENTS_INTERPRETATION §4 and are not
+restated. This plan adds:
+
+| ID | Trigger | Expected observable result | Failure behavior | Verification |
+|---|---|---|---|---|
+| B-007 | Any subcommand with a malformed `experiments.yaml` | Refuses before any work; message names the YAML field path, the received value, and the expected type/range | exit 2, nothing written | `test_manifest_validation.py` (auto); MC-01 (manual) |
+| B-008 | Re-running a stage whose `_COMPLETE` marker records a different `manifest_hash`/`unit_params_hash` than the current manifest | Refuses that unit; names the unit, both hashes, the changed field(s), and instructs `--force` to rebuild | exit 2, existing outputs untouched | `test_drift.py` |
+| B-009 | Manifest requests more hours than a split can supply for the requested speaker count (e.g. 50 h from 10 speakers) | Refuses at `prepare` planning time; prints achievable maximum (hours, speakers) for that split | exit 2, no pool written | `test_pools_capacity.py` |
+| B-010 | Second concurrent invocation on the same cell/run | Refuses immediately, names the holding PID, host, and lock path | exit 2, first invocation unaffected | `test_locks.py` |
+| B-011 | `audio-data-value perturb --manifest …` (all cells) | Builds every missing cell dataset, skips complete ones with one log line each, prints a table (cell, kind, clips, hours, quarantined, MB on disk) | per-cell failure quarantines or aborts that cell only; exit 1 if any cell aborted, after attempting all others | `test_perturb_integration.py`; MC-04 |
+| B-012 | `audio-data-value eval --cell <id> --seed <s>` with no trained checkpoint | Refuses; names the missing run and the `train` command that creates it | exit 2, no row written | `test_eval_guard.py` |
+| B-013 | `--device cuda` on a machine without CUDA | Refuses; names available devices | exit 2 | `test_device.py` |
+| B-014 | Any stage, on completion | Prints a one-line provenance footer: git SHA (+`-dirty`), manifest hash, device, wall clock; identical content lands in markers/rows (R-010) | — | `test_provenance.py`; MC-02 |
+| B-015 | `analyze` when `HYPOTHESES.md` is absent or unparseable | Emits all other outputs; prints a warning; omits `hypothesis_verdicts.*`; exit 0 | — | `test_analyze_no_hypotheses.py` |
+| B-016 | `train` completing a cell | Prunes all checkpoints but the last; prints checkpoint path and bytes retained | pruning failure is a warning, not a run failure | `test_checkpoint_pruning.py` |
+
+---
+
+## 8. Domain invariants
+
+| ID | Invariant | Scope | Enforcement point | Automated test | Violation impact |
+|---|---|---|---|---|---|
+| I-001 | test-clean, test-other and dev-clean are never perturbed, subsetted, or trained on; the stress set is a derived read-only copy of test-clean | whole pipeline | `pipeline.prepare` builds test/dev/stress outside the pool tree; `domain.pools` rejects any non-train split as a pool source; `pipeline.train` asserts its dataset root is under `data/cells/` | `test_no_test_leakage.py` (asserts pool ∩ test-set clip ids = ∅ for all cells; asserts pool source split ∈ train splits) | All results invalid |
+| I-002 | Every cell trains with byte-identical recipe hyperparameters; only data and seed differ | train | `pipeline.train` hashes the resolved recipe and writes `recipe_hash` into marker and row; refuses if it differs from any prior completed run of this manifest | `test_recipe_identical.py` (enumerate all cells, assert one distinct `recipe_hash`) | Cross-cell comparisons invalid |
+| I-003 | For fixed (manifest, seed) on one platform (D-10), `prepare` and `perturb` outputs are bit-reproducible | prepare, perturb | all randomness via `derive_seed`; sorted, canonical JSONL emission; fixed encoder settings | `test_determinism.py` (run twice into two trees, compare SHA-256 of every output file) | Resumability and audit trail break |
+| I-004 | `HYPOTHESES.md` is committed before the first `analyze` output exists and `analyze` never edits it | analyze | `analyze` opens it `"r"` only; asserts its git-tracked commit is an ancestor of HEAD and predates any file in `results/analysis/` | `test_hypotheses_readonly.py` (mode + mtime + no-write assertion) | Pre-registration claim is false |
+| I-005 | A results row exists only for a completed evaluation; no partial rows | eval | row written to `*.tmp` then `os.replace` into `results/rows/`, after WER/CER for the whole test set is computed | `test_eval_atomicity.py` (kill mid-eval; assert no row, then rerun completes) | Curves computed from garbage |
+| I-006 | Pools are immutable after `prepare`; `perturb` writes only new cell directories | perturb | pool dirs `chmod a-w` after marker; `perturb` opens pool files read-only; D-13 reference-only cells cannot write audio | `test_pool_immutable.py` (digest pool tree before/after a full perturb) | Silent cross-contamination of cells |
+| I-007 | Perturbation output is independent of processing order, worker count, and resumption point | perturb | per-clip `derive_seed(manifest_hash, cell_id, seed, clip_id)`; no shared RNG state | `test_order_independence.py` (workers=1 vs 4, shuffled input order, partial-then-resume ⇒ identical digests) | Determinism claim (I-003) is unverifiable in practice |
+| I-008 | A `_COMPLETE` marker is written last, atomically, and only after its unit's outputs are durable | all stages | `runtime.markers.finalize()` fsyncs outputs and the directory before `os.replace` of the marker | `test_marker_protocol.py` (crash injection at each write point ⇒ never a marker without complete outputs) | Interrupted work is silently treated as done |
+| I-009 | A unit with a marker whose `manifest_hash`/`unit_params_hash` differs from the current manifest is never used or silently rebuilt | all stages | drift check at unit start (B-008) | `test_drift.py` | Results mix incompatible configurations |
+| I-010 | The stress set is built exactly once from test-clean and is never regenerated, mutated, or used for training | prepare, eval | built under `data/stress/`, `chmod a-w`, marker-guarded; `eval` opens read-only | `test_stress_set.py` | Stress-set WER not comparable across cells |
+| I-011 | Noise-donor clips are disjoint from every pool, every cell, and every test/dev split | prepare, perturb | donor partition selected first from train-clean-100 and excluded from the pool candidate index | `test_donor_disjoint.py` | Babble noise leaks training/eval audio; SNR results contaminated |
+| I-012 | Achieved SNR of an acoustic cell is within ±1 dB of the manifest target | perturb | `domain.acoustic` solves the noise gain analytically from measured active-speech power; per-clip achieved SNR recorded in `qc.parquet` | `test_snr_accuracy.py` (synthetic fixtures, property test over targets) | The acoustic axis measures an unknown dose |
+| I-013 | `results/rows/` is append-only and write-once per (cell, seed, test_set); re-eval refuses unless `--force` | eval | existence check + `os.replace` into a name that encodes the key | `test_results_append_only.py` | Duplicate/overwritten rows silently change every curve |
+| I-014 | `train`, `eval`, `analyze` perform no network I/O | those stages | `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` set by the runtime for these stages; model presence checked as a precondition | `test_offline.py` (socket-blocking fixture around a smoke train/eval/analyze) | Long runs fail mid-flight; offline constraint violated |
+| I-015 | Realised label-noise rate is within ±1 percentage point of the target, and `alignment.jsonl` reconstructs the corrupted transcript from the original exactly | perturb | `domain.labelnoise` counts operations against word count; alignment emitted in the same pass | `test_labelnoise_rate.py`, `test_alignment_replay.py` | The label-noise axis measures an unknown dose; R-011 audit is worthless |
+| I-016 | Exit codes follow D-07 for every subcommand and every documented failure path | cli | single exception→code mapping in `cli.main`; no bare `sys.exit` elsewhere | `test_exit_codes.py` (parametrised over B-001…B-016 failure paths) | Automation cannot distinguish "bad input" from "crashed" |
+| I-017 | The committed tree contains no credentials and no absolute local paths | repo | pre-commit + test scanning tracked files | `test_publishable.py` | Repo cannot be published (README Constraints) |
+| I-018 | `analyze` output is a pure function of `results.parquet` + `HYPOTHESES.md` + manifest | analyze | analyze reads no other state; figures regenerated wholesale into a temp dir then swapped | `test_analyze_pure.py` (regenerate twice; compare backing Parquet exactly, images by data digest) | Published figures are not reproducible from published data (R-005) |
+
+I-001–I-006 are EXISTING (from README). I-007–I-018 are NEW. None RELAXED or
+REMOVED; the one requirement *reduction* in this plan is D-04's removal of an
+arithmetically impossible manifest level, which is a scope correction requiring
+human approval at the Stage-1 gate.
+
+---
+
+## 9. Failure handling
+
+| Condition | Detected at | Behaviour | Exit | Cleanup |
+|---|---|---|---|---|
+| Invalid manifest | load, before any work | field path + expected type (B-007) | 2 | none needed |
+| Download failure / checksum mismatch | prepare | fail that split; other splits proceed; pool depending on it is not marked complete | 1 | partial tarball + partial extraction deleted |
+| Undecodable clip | prepare, perturb | quarantine to `data/quarantine/`, QC row with `reason`, run continues, count in summary (B-006) | 0 | — |
+| Quarantine rate > manifest `max_quarantine_frac` (default 0.01) for a unit | prepare, perturb | abort that unit as a data-integrity failure rather than silently shrinking a pool | 1 | unit's outputs removed, no marker |
+| Missing cell dataset at `train` | train precondition | B-002 message | 2 | no `runs/` dir created |
+| Missing checkpoint at `eval` | eval precondition | B-012 message | 2 | no row |
+| Interrupted training | next `train` | resume from `checkpoint-last` if the marker is absent but a checkpoint is valid; else restart that cell cleanly (B-003) | 0 | stale optimiser state discarded on invalid checkpoint |
+| Marker drift | any stage | B-008 refusal | 2 | outputs untouched |
+| Concurrent invocation | any stage | B-010 refusal | 2 | — |
+| CUDA OOM | train | one automatic retry with gradient checkpointing forced on and per-device batch halved *only if* grad-accum is doubled to preserve the effective batch (I-002 preserved); if it fails again, abort the cell naming the OOM | 1 | partial checkpoint dir removed |
+| Out of disk | any stage | fail loudly naming the path and bytes required; marker protocol guarantees rebuild | 1 | partial unit removed |
+| Missing cells at `analyze` | analyze | explicit list of missing cells, warning, no interpolation (B-004) | 0 | — |
+| Missing/unparseable `HYPOTHESES.md` | analyze | B-015 | 0 | — |
+| Requested device unavailable | cli | B-013 | 2 | — |
+| Under-determined fit (<3 hour levels for a power law) | analyze | emit the table, omit the fit, warn, mark dependent hypotheses `inconclusive` | 0 | — |
+
+Global rule: any unhandled exception is logged with its unit id and mapped to
+exit 1; no stage ever writes a `_COMPLETE` marker on an exception path.
+
+---
+
+## 10. Concurrency model
+
+Single process per unit of work; parallelism only where determinism is
+provable.
+
+| Level | Model | Determinism basis |
+|---|---|---|
+| Across processes | advisory `flock` on `.lock` per pool/cell/run; second invocation refused (B-010) | mutual exclusion |
+| `prepare`, `perturb` | `ProcessPoolExecutor(max_workers=--workers, default=min(8, cpu_count))` over clips | per-clip `derive_seed` (I-007); results collected and written in sorted `clip_id` order |
+| `train` | single device, single process (Non-goal: no multi-GPU); `DataLoader(num_workers=2, worker_init_fn=derive_seed(...), generator=seeded)` | seeded sampler + worker seeding; `torch.use_deterministic_algorithms(True, warn_only=True)`, `cudnn.deterministic=True`, `cublas_workspace_config` set |
+| `eval` | single process, batched greedy decoding, batch order fixed by sorted `clip_id` | no sampling (`num_beams=1`, `do_sample=False`, temperature 0) |
+| `analyze` | single process; bootstrap resampling vectorised under `derive_seed(manifest_hash, "bootstrap", hyp_id)` | seeded RNG, fixed resample count |
+| Across cells | the user may run cells on separate machines/shells; per-cell locks and per-key row files make this safe | write-once row keys (I-013) |
+
+No shared mutable state, no threads in domain code, no global RNG use anywhere
+(`random`/`np.random` module-level functions are banned by a lint rule; only
+explicitly constructed `Generator`s are allowed).
+
+---
+
+## 11. Automated-test strategy
+
+Runner: `pytest -q`, target < 90 s on CPU for the whole suite excluding the
+smoke chain. All tests read `fixtures/librispeech-mini/` (D-12); none touch the
+network (a session-wide socket-blocking fixture enforces this).
+
+| Tier | Tests | Covers |
+|---|---|---|
+| Unit (pure `domain/`) | manifest validation matrix (bad type/range/unknown-field/missing-field ⇒ exact field path); cell-id and params-hash stability against a golden list; QC formulas on synthetic signals; label-noise op counting; SNR gain solving; power-law fit against an analytically known curve; bootstrap CI coverage on synthetic data; D-06 verdict rule truth table; clean-hour equivalence inversion incl. the out-of-support case | R-005, R-007, R-008, R-012, D-06, I-012, I-015 |
+| Property (`hypothesis`) | label-noise realised rate within ±1 pp over rates ∈[0,0.5] × word counts ∈[1,200]; SNR within ±1 dB over targets ∈[0,30] dB × signal levels; alignment log replays to the corrupted transcript for any input; pool allocation never exceeds achievable hours and never repeats a clip; `derive_seed` order-independence | I-007, I-012, I-015, D-04 |
+| Integration (CPU, fixtures) | `prepare→perturb→train(1 step)→eval→analyze` chain; resumability (SIGKILL at each stage, re-run, assert completion and identical digests); drift refusal; lock contention; quarantine of an injected corrupt clip; missing-cell `analyze` warning path; offline enforcement | R-006, R-009, B-001…B-016, I-005, I-008, I-009, I-013, I-014 |
+| Contract | exit-code matrix over every documented failure path; `results.parquet` schema (column names, dtypes, non-null, key uniqueness); `results/analysis/` file inventory | I-016, R-004, R-010 |
+| Repo hygiene | no credentials / absolute paths in tracked files; license + NOTICE present; `experiments.yaml` validates against the shipped schema; `HYPOTHESES.md` parses and every `hyp_id` maps to an axis in the manifest | I-017, I-004, R-007 |
+| Static | `ruff check`, `ruff format --check`, `mypy --strict` on `audio_data_value/` | README Verification |
+| Smoke chain | `prepare --smoke && perturb --smoke && train --smoke && eval --smoke && analyze --smoke` ⇒ `SMOKE OK`, budget ≤ 15 min CPU (asserted with a 900 s timeout) | R-009, B-005 |
+
+Not automatable and therefore explicitly manual (§12): figure legibility, the
+label-noise listening/reading audit, real GPU behaviour, real download and
+checksum against OpenSLR, full-grid disk budget.
+
+---
+
+## 12. Manual-test strategy
+
+| ID | Check | Method | Pass criterion |
+|---|---|---|---|
+| MC-01 | Manifest error messages are actionable | corrupt three fields (wrong type, out-of-range rate, unknown key) and read the output | each names the YAML path and what was expected, with no traceback |
+| MC-02 | Provenance is real | `git rev-parse HEAD` vs. the row/marker/footer values, incl. the `-dirty` flag on a dirty tree | exact match |
+| MC-03 | Real download and checksum | run `prepare` (non-smoke) for `dev-clean`; then corrupt a byte of the tarball and re-run | first succeeds; second fails naming the file and both hashes; no pool marked complete |
+| MC-04 | Perturbation audibility | listen to 5 clips per acoustic level; view spectrograms for `ds8k` and `mp3_32k` | degradation is audible/visible and matches the declared level |
+| MC-05 | Label-noise audit (R-011) | spot-audit 20 clips: `alignment.jsonl` vs. original and corrupted transcripts | every op reproduces; realised rate matches the target |
+| MC-06 | Full-cell GPU run | run one 25 h cell end-to-end on a 16 GB GPU; watch `nvidia-smi` peak | completes; peak VRAM < 16 GB; no OOM retry triggered |
+| MC-07 | Kill-and-resume under load | SIGKILL `train` mid-cell on the GPU run, re-run the same command | resumes or cleanly restarts that cell; other cells skipped with one line each (B-003) |
+| MC-08 | Figure legibility | inspect every PNG and SVG in `results/analysis/` | axes labelled with units, CIs visible, legend readable, no clipped text, readable at 800 px wide and in greyscale |
+| MC-09 | Disk budget | `du -sh data runs results` after the full grid (or extrapolate from the 25 h cells) | ≤ 120 GB projected |
+| MC-10 | Publishability | fresh `git clone` into a new path; run the smoke chain; grep for absolute paths, tokens | `SMOKE OK`; no secrets; no host-specific paths; LICENSE and NOTICE present |
+| MC-11 | Analysis reproduces from data alone | delete `results/analysis/`, re-run `analyze` from `results.parquet` only | byte-identical backing Parquet; figures visually identical (I-018) |
+| MC-12 | Pre-registration integrity | `git log --follow HYPOTHESES.md` vs. first commit touching `results/analysis/` | hypotheses commit strictly precedes (I-004) |
+
+---
+
+## 13. Requirement traceability
+
+| Requirement | Behavior | Invariant | Component | Automated test | Manual check |
+|---|---|---|---|---|---|
+| R-001 | B-001, B-009 | I-001, I-003, I-006, I-010, I-011 | `pipeline.prepare`, `domain.pools`, `adapters.download` | `test_pools_capacity`, `test_determinism`, `test_pool_immutable`, `test_donor_disjoint` | MC-03 |
+| R-002 | B-011 | I-003, I-006, I-007, I-012, I-015 | `pipeline.perturb`, `domain.labelnoise`, `domain.acoustic` | `test_order_independence`, `test_snr_accuracy`, `test_labelnoise_rate`, `test_perturb_integration` | MC-04, MC-05 |
+| R-003 | B-002, B-003, B-016 | I-002, I-014 | `pipeline.train`, `runtime.device` | `test_recipe_identical`, `test_train_guard`, `test_checkpoint_pruning`, `test_offline` | MC-06, MC-07 |
+| R-004 | B-012 | I-001, I-005, I-010, I-013 | `pipeline.eval`, `adapters.audio`, `jiwer` | `test_eval_guard`, `test_eval_atomicity`, `test_results_append_only`, `test_results_schema`, `test_wer_fixtures` | — |
+| R-005 | B-004, B-015 | I-018 | `pipeline.analyze`, `domain.stats` | `test_powerlaw_fit`, `test_bootstrap_ci`, `test_equivalence`, `test_analyze_pure` | MC-08, MC-11 |
+| R-006 | B-003, B-008, B-011 | I-008, I-009 | `runtime.markers`, all pipelines | `test_marker_protocol`, `test_drift`, `test_resume_all_stages` | MC-07 |
+| R-007 | B-007 | I-002, I-009 | `manifest` | `test_manifest_validation`, `test_shipped_manifest_valid`, `test_no_params_in_code` | MC-01 |
+| R-008 | B-001, B-006, B-011 | I-012 | `domain.qc`, `pipeline.prepare`, `pipeline.perturb` | `test_qc_metrics`, `test_quarantine`, `test_qc_schema` | — |
+| R-009 | B-005 | I-014 | all pipelines, `--smoke` path | `test_smoke_chain` (≤ 900 s) | MC-10 |
+| R-010 | B-014 | — | `runtime.provenance` | `test_provenance`, `test_results_schema` | MC-02 |
+| R-011 | B-011 | I-015 | `domain.labelnoise` | `test_alignment_replay` | MC-05 |
+| R-012 | B-015 | I-004 | `domain.stats`, `pipeline.analyze` | `test_verdict_rule`, `test_hypotheses_readonly` | MC-12 |
+| R-013 | B-014 | — | `pipeline.train`, `runtime.provenance` | `test_ledger_schema` | MC-06 |
+| Constraints: offline | — | I-014 | `runtime` | `test_offline` | MC-10 |
+| Constraints: publishable | — | I-017 | repo | `test_publishable` | MC-10 |
+| Constraints: 16 GB VRAM | — | I-002 | `pipeline.train` (D-02, D-03) | — (not simulable on CI) | MC-06 |
+| Constraints: ≤ 120 GB disk | B-016 | — | `pipeline.train` pruning, D-13 | `test_checkpoint_pruning` | MC-09 |
+| Constraints: no test leakage | — | I-001 | `domain.pools`, `pipeline.prepare` | `test_no_test_leakage` | — |
+
+---
+
+## 14. Implementation order
+
+Each step ends with a green `pytest` and, from step 4 onward, a green smoke
+chain. The first four steps are one vertical slice.
+
+1. **Skeleton + manifest.** Package layout, `pyproject.toml` (ruff, mypy strict,
+   pytest), `cli.main` with the five subcommands wired to stubs, pydantic
+   manifest models, `manifest_hash`, cell enumeration, exit-code mapping.
+   Shipped `experiments.yaml` and `HYPOTHESES.md` committed here — before any
+   result can exist (I-004). Tests: manifest validation, exit codes, cell ids.
+2. **Runtime primitives.** `derive_seed`, `_COMPLETE` markers with atomic
+   finalize + drift detection, `flock`, device selection, provenance,
+   structured logging. Tests: marker protocol under crash injection, drift,
+   locks, order-independence of `derive_seed`. *These are the load-bearing
+   invariants (I-007, I-008, I-009); they come before any expensive stage.*
+3. **`prepare` on fixtures.** Vendored fixture corpus (D-12), pool allocation,
+   achievable-hours computation, QC metrics, quarantine, donor partition,
+   stress-set construction, pool immutability. Download+checksum adapter
+   written here but exercised only by MC-03. Tests: determinism, capacity,
+   QC, quarantine, donor disjointness, no-test-leakage.
+4. **Smallest end-to-end slice.** `perturb` for label noise only → `train` for
+   1 step → `eval` on the fixture test set → `analyze` producing one table.
+   `--smoke` prints `SMOKE OK`. *This is the first point at which the whole
+   architecture is proven.*
+5. **Remaining perturbations.** Acoustic (noise generation, SNR solving, mp3,
+   8 kHz) and diversity; per-cell QC; alignment log (R-011); copy-on-perturb
+   (D-13). Tests: SNR accuracy, alignment replay, immutability under a full
+   perturb.
+6. **Real training path.** Whisper-small full fine-tune (D-02/D-03), gradient
+   checkpointing, resume from `checkpoint-last`, pruning, OOM handling, ledger
+   (R-013), offline enforcement.
+7. **Real eval path.** Three test sets, batched greedy decode, jiwer WER/CER,
+   atomic write-once rows, compaction, full results schema (R-010).
+8. **Full analysis.** Power-law fits, bootstrap CIs, dose-response tables and
+   figures (PNG+SVG+Parquet), clean-hour equivalence, verdict table (R-012),
+   missing-cell warning (B-004).
+9. **Hardening and docs.** Per-subcommand README usage, `AUTOMATED_TEST_REPORT`
+   run, publishability scan, LICENSE/NOTICE, full smoke timing check.
+
+---
+
+## 15. Time-based priorities
+
+Cut order if time runs out — first entry is cut first:
+
+1. R-013 cost/time ledger (Could).
+2. `babble` noise type (D-01) — fall back to pink noise only; the manifest
+   level list shrinks by nothing since `snr*` levels can use pink.
+3. `mp3_32k` and `ds8k` acoustic levels (keep the three SNR levels, which carry
+   the axis's dose-response).
+4. SVG output (keep PNG + backing Parquet).
+5. R-012 verdict table (Should) — the tables and CIs it reads from still ship.
+6. R-011 alignment log (Should).
+7. The diversity axis (2 cells) — smallest scientific loss per unit of work.
+
+Never cut: R-001–R-010, I-001–I-018, the smoke chain, the exit-code contract,
+the vendored fixture corpus. Executing the **full non-smoke grid** is a stretch
+goal above all of these (D-05) and is the first thing to abandon if hardware is
+unavailable.
+
+Rough budget: steps 1–4 ≈ 40 % of effort (they buy every invariant), steps 5–8
+≈ 45 %, step 9 ≈ 15 %. Full-grid compute, if run, is estimated at 20–40
+GPU-hours (evaluation, at 84 test-set passes over ~16 h of audio, dominates
+training) and ≈ 45 GB of disk under D-13.
+
+---
+
+## 16. Explicit non-goals
+
+As REQUIREMENTS_INTERPRETATION §9, unchanged. Additionally, this plan does not
+build: a fixed-step training arm alongside the fixed-epoch one (RSK-03), any
+model other than `openai/whisper-small`, any test-set subsampling (forbidden by
+I-001), a results database or server, cross-platform bit-reproducibility of
+training (D-10), or automated interpretation/prose of the results.
+
+---
+
+## 17. Risks and unresolved questions
+
+| ID | Risk | Impact | Mitigation / disposition |
+|---|---|---|---|
+| RSK-01 | Whisper-small fine-tuned on 5 h of LibriSpeech may *worsen* WER versus the zero-shot baseline (catastrophic forgetting), making every curve a study of degradation rather than of data value | Undermines the headline framing | Record and report the zero-shot baseline as an explicit row (`cell_id="zeroshot"`, 0 h) so every curve is anchored; the dose-response and equivalence maths are unaffected because they compare cells to each other. **Unresolved:** whether to add an encoder-frozen arm if forgetting dominates — deferred, would violate I-002 if mixed into the same grid. |
+| RSK-02 | LibriSpeech is read speech with near-clean audio; label-noise and acoustic effects may be small relative to seed variance at 1–3 seeds | Wide CIs ⇒ many `inconclusive` verdicts | 3 seeds on the two axes most likely to be noisy (quantity, label_noise) per README; bootstrap over clips as well as seeds; D-06 reports the effect size so a null is informative rather than merely absent |
+| RSK-03 | Fixed epochs (D-02) confounds "more data" with "more optimiser steps" on the quantity axis | Power-law exponent is a data+compute effect, not a pure data effect | `n_steps` is recorded per row and stated as a caveat in `results/analysis/summary.md`; a fixed-step arm is an explicit non-goal (§16). Flagged for the adversarial-review stage as the most attackable scientific choice in this plan. |
+| RSK-04 | Clean-hour equivalence requires inverting the clean power law; degraded WERs outside the fitted WER range require extrapolation | Equivalence numbers may be unbounded or meaningless | `domain.stats` reports equivalence only within the fitted hour support [5, 50] h and emits `out_of_support` with the bound instead of a number otherwise |
+| RSK-05 | The diversity axis sits at 4 h (D-04), below the clean curve's 5 h support | Its clean-hour equivalence needs downward extrapolation | Primary diversity claim is the direct `spk10 @4 h` vs. `spk_all @4 h` contrast, which needs no curve; equivalence is reported as secondary and marked `out_of_support` per RSK-04 |
+| RSK-06 | Determinism of `torch` training is not achievable on all backends even with deterministic algorithms enabled | I-003 could be over-claimed | I-003 is scoped to `prepare`/`perturb` only (D-10); training determinism is stated as seed-reproducibility on identical hardware and is not asserted by any test |
+| RSK-07 | mp3 encoding depends on an external encoder (LAME via `torchaudio`/`ffmpeg`) whose version changes output bytes | I-003 breaks across environments | Encoder name+version recorded in the marker and QC rows; determinism tests compare within one environment; `mp3_32k` is cut item #3 if the dependency proves unportable |
+| RSK-08 | Vendoring fixture audio (D-12) requires correct CC BY 4.0 attribution | Publishability (I-017) | `fixtures/LICENSE` + `NOTICE` naming LibriSpeech, its CC BY 4.0 licence, and the source utterance ids; checked by `test_publishable` and MC-10 |
+| RSK-09 | Disk: 28 cells × ~1 GB checkpoints plus raw data | Exceeds budget if pruning fails | D-13 copy-on-perturb, prune-to-last (B-016), and a manifest `keep_checkpoints: last\|none` flag; MC-09 measures it |
+| RSK-10 | `prepare`'s non-smoke path (real download, ~7.3 GB) is exercised only manually (MC-03) | A regression there is invisible to CI | Adapter kept thin and behind an interface; a fake-HTTP integration test covers resume, checksum mismatch, and partial-file cleanup against a local fixture server |
+| RSK-11 | **Unresolved:** whether the 25 h choice for non-quantity axes (D-14) is the right operating point — too small and effects are seed-dominated, too large and the grid does not finish | Grid cost vs. sensitivity | Decision is a manifest value, not code (R-007); revisitable after the first three quantity cells produce a seed-variance estimate. Flagged for human approval. |
+| RSK-12 | **Unresolved:** whether `HYPOTHESES.md` content (the directional predictions themselves) is authored in this plan's step 1 by the implementer or supplied by the user | Pre-registration credibility (I-004) | Proposed: implementer drafts, user reviews and commits before step 4. **Requires a decision at the Stage-1 approval gate.** |
+- All Must requirements implemented; the smoke pipeline prints `SMOKE OK` on a
+  clean checkout on CPU.
+- The full grid defined in the shipped `experiments.yaml` (quantity baseline ×
+  4 levels, label noise × 3 levels × 3 seeds, acoustic × 3 perturbations,
+  diversity × 2 levels) is executable without code edits; at least the smoke
+  grid has actually been executed end-to-end by the pipeline.
+- `analyze` outputs: one dose-response figure per axis, the clean-hour
+  equivalence table, the hypothesis verdict table (R-012), all regenerable
+  from `results.parquet` alone.
+- `HYPOTHESES.md` and `experiments.yaml` committed; README-level usage
+  documentation for every subcommand; test suite green; repo publishable
+  (Constraints last bullet) as-is.
+
+## Open questions
+
+- Which additive-noise source for SNR mixing: a small vendored CC0 noise set,
+  or generated noise (pink/babble) only? Vendored real noise is more realistic;
+  generated keeps the repo self-contained. Default to generated unless decided
+  otherwise.
+- Exact fixed recipe values (LR, epochs, effective batch size) — proposed at
+  plan stage from Whisper fine-tuning conventions, then frozen in the manifest.
+- Whether `train` uses parameter-efficient fine-tuning (LoRA) to fit the 16 GB
+  budget comfortably, or full fine-tuning of the small model. Decide at plan
+  stage against the VRAM constraint; whichever is chosen applies identically
+  to every cell (I-002).
+- Hour counts for the diversity axis pools if train-clean-100's speaker
+  distribution cannot support 50 h from 10 speakers — the plan stage should
+  compute what LibriSpeech actually permits and adjust levels once, in the
+  manifest.
+
+---
+
+# Usage
+
+Everything below is added by the implementation; the brief above is unchanged.
+
+## Install
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev]'
+```
+
+Python 3.11+ is required. `mp3_32k` needs `ffmpeg` (with LAME) on `PATH`; every
+other path uses `soundfile`/`libsndfile`.
+
+## Quick start: the smoke pipeline
+
+`--smoke` runs all five subcommands on the vendored fixture corpus
+(`fixtures/librispeech-mini/`, 20 LibriSpeech utterances) and a tiny fixture
+model, entirely offline, in well under a minute on CPU:
+
+```bash
+audio-data-value prepare --smoke \
+  && audio-data-value perturb --smoke \
+  && audio-data-value train   --smoke \
+  && audio-data-value eval    --smoke \
+  && audio-data-value analyze --smoke
+```
+
+Each stage prints `SMOKE OK` with its wall clock on success. Outputs land under
+`.smoke/`. The smoke grid is a *separate experiment* (`experiments.smoke.yaml`),
+not an override of the v1 recipe.
+
+## Shared flags
+
+| Flag | Applies to | Meaning |
+|---|---|---|
+| `--manifest PATH` | all | Experiment manifest. Default `experiments.yaml`, or `experiments.smoke.yaml` with `--smoke`. |
+| `--cell ID` | `perturb`, `train`, `eval` | Restrict to one cell id. |
+| `--replicate N` | `perturb`, `train`, `eval` | Restrict to one replicate index. |
+| `--smoke` | all | Run the reduced fixture grid on the same code path. |
+| `--device {auto,cuda,mps,cpu}` | all | `auto` resolves CUDA > MPS > CPU. Naming an unavailable backend is a precondition failure, never a silent downgrade. |
+| `--workers N` | `prepare`, `perturb` | Parallel clip workers. Output is byte-identical regardless of the count. |
+| `--force` | all | Destroy and rebuild units that are complete or have drifted. Always names what it will destroy. |
+| `--post-hoc` | `analyze` | Proceed despite a hypotheses-hash mismatch, stamping every artifact `POST-HOC`. |
+| `--verbose` | all | Debug logging. |
+
+Exit codes: **0** success (including the `analyze` missing-runs warning path),
+**1** runtime failure (download, decode, OOM, out-of-disk, data integrity),
+**2** precondition failure (invalid manifest, missing input, drift, lock held,
+unavailable device, hypotheses mismatch).
+
+## Subcommands
+
+### `prepare` — datasets and pools
+
+```bash
+audio-data-value prepare --manifest experiments.yaml
+```
+
+Downloads each declared split, verifies the **published** OpenSLR MD5 (and the
+locally computed SHA-256 when declared), indexes it, and builds:
+
+- `data/pools/<pool-id>/` — immutable, hour-denominated training pools. All
+  pools of one (split, speaker filter) family are nested prefixes of a single
+  deterministic speaker-round-robin ordering, so a smaller pool is always an
+  exact subset of a larger one.
+- `data/testsets/<split>/` — test/dev splits, indexed with per-clip digests and
+  never subsetted or perturbed.
+- `data/stress/<stress-id>/` — the degraded stress set, built once, read-only.
+- a `qc.parquet` beside every unit: per-clip SNR estimate, duration, silence
+  ratio, speaking-rate flag.
+
+Prints a summary table (pool, target hours, actual hours, clips, speakers,
+quarantined). An undecodable clip is quarantined to `data/quarantine/` with a
+reason row and the run continues; asking for more hours than a split supplies at
+the requested speaker count is refused before anything is written.
+
+### `perturb` — materialise one dataset per (cell, replicate)
+
+```bash
+audio-data-value perturb                      # every missing instance
+audio-data-value perturb --cell <id> --replicate 0
+```
+
+Writes `data/cells/<cell-id>/r<replicate>/`. Instances whose perturbation does
+not alter audio (quantity, label noise, diversity) store digest-bearing
+*references* into the immutable pool plus their own transcripts; only acoustic
+instances materialise audio. Label-noise cells also emit `alignment.jsonl`, a
+word-level log that replays the corruption exactly.
+
+Pool clips are verified against their recorded digest on read: a mismatch is a
+data-integrity failure that names the clip and mutates nothing.
+
+### `train` — fine-tune one run under the frozen recipe
+
+```bash
+audio-data-value train --cell <id> --replicate 0
+```
+
+Writes `runs/<cell-id>/r<replicate>/` with `checkpoint-last/`,
+`train_log.jsonl`, and `ledger.json` (steps, wall clock, device hours). Every
+run trains under byte-identical hyperparameters taken only from
+`experiments.yaml:recipe`; there is **no runtime override of any recipe value,
+including on OOM**. An OOM aborts that run and tells you that fitting requires
+editing the manifest, which invalidates prior runs via drift.
+
+Interrupting `train` and re-running the same command resumes from the last valid
+checkpoint or cleanly restarts that run; already-complete runs are skipped with
+one log line each.
+
+### `eval` — score every test set
+
+```bash
+audio-data-value eval --cell <id> --replicate 0
+```
+
+Decodes greedily under the frozen evaluation protocol (normalisation and
+decoding parameters live in the manifest and are hashed into every row) and
+writes, as one atomic pair per `(cell, replicate, test_set)`:
+
+- `results/clips/<key>.parquet` — per-clip S/D/I/H counts plus reference and
+  hypothesis text. **This is the authoritative analysis input.**
+- `results/rows/<key>.parquet` — the aggregate row: WER, CER, clip counts, seeds,
+  recipe/protocol/experiment/hypotheses hashes, git SHA, package versions,
+  device, wall clock.
+
+Result files are write-once per key. The zero-shot baseline cell is declared in
+the manifest with `train: false` and needs no checkpoint.
+
+### `analyze` — tables, fits, figures, verdicts
+
+```bash
+audio-data-value analyze
+audio-data-value analyze --post-hoc      # only after HYPOTHESES.md changed
+```
+
+Reads the write-once result files under a global lock and writes:
+
+- `results/analysis/` — `dose_response.*`, `powerlaw_fits.*`,
+  `clean_hour_equivalence.*`, `hypothesis_verdicts.{parquet,csv,md}`,
+  `summary.md`, and one dose-response figure per axis per test set as both PNG
+  and SVG, each with its backing Parquet.
+- `results/published/` — a copy of every clip and row file consumed, plus
+  `MANIFEST.sha256`, the manifest, `HYPOTHESES.md`, and `provenance.json`, so the
+  committed figures are reproducible from committed data.
+- `results/results.parquet` — a derived convenience view, written only here and
+  never read as authoritative.
+
+Power laws are fitted only for series with at least three distinct hour levels;
+other axes get a pointwise contrast plus a clean-hour equivalence obtained by
+inverting the clean curve, marked `out_of_support` when the WER falls outside the
+fitted range. Fewer completed runs than the manifest defines is not an error:
+the missing keys are listed explicitly, nothing is interpolated, and the exit
+status is 0.
+
+`analyze` refuses to run if the current `HYPOTHESES.md` no longer hashes to the
+value recorded in the rows it is consuming — that is the pre-registration
+binding. `--post-hoc` proceeds and stamps every artifact.
+
+## Resumability
+
+Every unit is guarded by a `_COMPLETE` marker written last, atomically, after its
+outputs are durable. Re-running any command skips complete units and rebuilds
+interrupted ones. A unit whose marker records a different configuration is
+*drift*: it is refused with both hashes named, never silently rebuilt. `--force`
+is the only override.
+
+## Repository layout
+
+```
+audio_data_value/
+  cli.py          argparse entry point and the single exception→exit-code mapping
+  manifest.py     pydantic schema for experiments.yaml, hashing, cell/run enumeration
+  domain/         pure functions: pools, label noise, acoustic, QC, text, stats
+  adapters/       I/O: download, audio codecs, Parquet, model, figures
+  pipeline/       the five stages
+  runtime/        seeds, markers, locks, device, provenance, offline enforcement
+experiments.yaml        the v1 grid (35 runs x 3 test sets = 105 result rows)
+experiments.smoke.yaml  the fixture grid used by --smoke and the test suite
+HYPOTHESES.md           pre-registered directional predictions, bound by blob hash
+fixtures/               vendored fixture corpus and tiny model (CC BY 4.0, see NOTICE)
+```
+
+## Tests
+
+```bash
+pytest -q                    # everything
+pytest -q -m "not slow"      # fast unit and property tests only
+ruff check . && ruff format --check . && mypy
+```
+
+The suite never touches the network and never downloads a corpus: it reads the
+vendored fixtures. Editing `HYPOTHESES.md` or `experiments.yaml` requires
+re-syncing the declared blob hash:
+
+```bash
+python scripts/sync_hypotheses_hash.py
+```
+
+exec
+/bin/zsh -lc "sed -n '130,360p' PROJECT_PLAN.md" in /Users/brian/src/david.ai
+ succeeded in 0ms:
+| `QCRecord` | `(scope, clip_id)` | `snr_db_est, duration_s, silence_ratio, chars_per_second, length_ratio_flag, quarantined, reason` | per pool and per cell (R-008) |
+| `AlignmentRecord` | `(cell_id, clip_id)` | `word_index, original, corrupted, op ∈ {sub,del,ins,keep}` | R-011 audit log |
+| `Hypothesis` | `hyp_id` | `axis, effect_spec, predicted_sign, prose` | parsed from `HYPOTHESES.md` (read-only, I-004) |
+| `Verdict` | `hyp_id` | `estimate, ci_low, ci_high, verdict, negligible` | D-06 |
+
+Seed derivation (single rule, used everywhere):
+`derive_seed(*parts) = int.from_bytes(blake2b(b"\x00".join(canonical_bytes(parts)), digest_size=8))`,
+called as `derive_seed(manifest_hash, cell_id, seed, clip_id)`. Consequence:
+per-clip work is order-independent, so parallel or partial perturbation is
+byte-identical to a serial run (I-007) and resumption cannot change output.
+
+---
+
+## 5. Components and responsibilities
+
+| Component | Responsibility | Key inputs → outputs | Purity |
+|---|---|---|---|
+| `cli.main` | flag parsing, `--manifest/--cell/--seed/--smoke/--device/--workers/--force`, exception→exit-code mapping (D-07) | argv → exit code | impure |
+| `manifest` | pydantic v2 schema, load-time validation with field paths (B-007), canonical serialisation, `manifest_hash`, cell enumeration | YAML → `Manifest`, `list[Cell]` | pure after read |
+| `runtime.provenance` | git SHA (+dirty flag), package versions, platform, device | — → dict on every row and marker (R-010) | impure |
+| `runtime.markers` | atomic write/read of `_COMPLETE`, drift detection | path, params hash → status ∈ {missing, complete, drift} | impure |
+| `runtime.locks` | per-unit `flock` on `.lock`, refuse-on-contention (B-010) | path → context manager | impure |
+| `runtime.device` | D-08 resolution, torch determinism flags, `PYTHONHASHSEED` | `--device` → `torch.device` | impure |
+| `adapters.download` | fetch, resume-safe temp download, SHA-256 verify, extract | `Split` → `data/raw/` | impure |
+| `adapters.audio` | decode flac/wav/mp3, encode mp3 32 kbps, resample 16k↔8k, write wav/flac | path ↔ ndarray | impure |
+| `domain.qc` | SNR estimate (percentile energy-based), silence ratio (frame energy vs. −40 dBFS), duration, length-ratio flag | ndarray, transcript → `QCRecord` | pure |
+| `domain.pools` | speaker-balanced, hour-targeted clip selection under a seed; achievable-hours computation (D-04) | `Split` index, target → `Pool` | pure |
+| `domain.labelnoise` | word-level sub/del/ins at a target rate; emits `AlignmentRecord`s | transcript, rate, seed → transcript, alignment | pure |
+| `domain.acoustic` | gain solving for a target SNR; noise generation (pink/white/babble mix); resample plan; codec plan | ndarray, params, seed → ndarray | pure (given donor audio passed in) |
+| `domain.cells` | cell-id derivation, params hashing, cell↔pool binding | `Manifest` → `Cell` | pure |
+| `domain.stats` | power-law fit (log-log OLS on `WER = a·H^b`), bootstrap over (seed, clip) with a derived seed, clean-hour equivalence inversion, D-06 verdict rule | `ResultRow[]` → tables | pure |
+| `pipeline.prepare` | R-001, R-008, stress set, donor partition, quarantine, summary table (B-001) | manifest → pools | impure |
+| `pipeline.perturb` | R-002, D-13 copy-on-perturb, per-cell QC, alignment log | cell → `data/cells/` | impure |
+| `pipeline.train` | R-003, B-002 precondition, resume, checkpoint pruning, ledger | cell, seed → `runs/` | impure |
+| `pipeline.eval` | R-004, jiwer WER/CER on 3 test sets, atomic row write, compaction | run → `results/rows/` | impure |
+| `pipeline.analyze` | R-005, R-012, B-004 missing-cell warning, figures PNG+SVG + backing Parquet | `results.parquet` → `results/analysis/` | impure |
+
+---
+
+## 6. Data flow
+
+```
+experiments.yaml ──validate──► Manifest ──hash──► manifest_hash ─┐
+                                   │                             │
+OpenSLR tarballs ──sha256──► data/raw/<split>/                   │ (into every
+                                   │                             │  marker & row)
+              ┌────────────────────┼─────────────────┐           │
+        prepare│                   │                 │           │
+              ▼                    ▼                 ▼           │
+      data/pools/<pool>/    data/stress/…     data/noise_donor/   │
+      (+qc.parquet)         (read-only)       (disjoint)          │
+              │                    │                 │           │
+        perturb│  ◄────────────────┼─────────────────┘           │
+              ▼                    │  (donor audio for babble)   │
+      data/cells/<cell>/ (refs or new audio, transcripts, qc, alignment)
+              │                    │                             │
+         train│                    │                             │
+              ▼                    │                             │
+      runs/<cell>/<seed>/checkpoint-last                         │
+              │                    │                             │
+          eval│◄───────────────────┘  (test-clean, test-other, stress)
+              ▼                                                  │
+      results/rows/*.parquet ──compact──► results/results.parquet ◄┘
+              │
+       analyze│  + HYPOTHESES.md (read-only)
+              ▼
+      results/analysis/{dose_response_<axis>.{png,svg,parquet},
+                        clean_hour_equivalence.{csv,parquet},
+                        hypothesis_verdicts.{md,parquet}, summary.md}
+```
+
+Idempotence: each arrow is guarded by a `_COMPLETE` marker on its target, so
+any prefix of the pipeline can be re-run at no cost and any interrupted unit is
+rebuilt (R-006). No stage reads state produced by a *later* stage.
+
+---
+
+## 7. Observable behaviors
+
+B-001 – B-006 are as specified in REQUIREMENTS_INTERPRETATION §4 and are not
+restated. This plan adds:
+
+| ID | Trigger | Expected observable result | Failure behavior | Verification |
+|---|---|---|---|---|
+| B-007 | Any subcommand with a malformed `experiments.yaml` | Refuses before any work; message names the YAML field path, the received value, and the expected type/range | exit 2, nothing written | `test_manifest_validation.py` (auto); MC-01 (manual) |
+| B-008 | Re-running a stage whose `_COMPLETE` marker records a different `manifest_hash`/`unit_params_hash` than the current manifest | Refuses that unit; names the unit, both hashes, the changed field(s), and instructs `--force` to rebuild | exit 2, existing outputs untouched | `test_drift.py` |
+| B-009 | Manifest requests more hours than a split can supply for the requested speaker count (e.g. 50 h from 10 speakers) | Refuses at `prepare` planning time; prints achievable maximum (hours, speakers) for that split | exit 2, no pool written | `test_pools_capacity.py` |
+| B-010 | Second concurrent invocation on the same cell/run | Refuses immediately, names the holding PID, host, and lock path | exit 2, first invocation unaffected | `test_locks.py` |
+| B-011 | `audio-data-value perturb --manifest …` (all cells) | Builds every missing cell dataset, skips complete ones with one log line each, prints a table (cell, kind, clips, hours, quarantined, MB on disk) | per-cell failure quarantines or aborts that cell only; exit 1 if any cell aborted, after attempting all others | `test_perturb_integration.py`; MC-04 |
+| B-012 | `audio-data-value eval --cell <id> --seed <s>` with no trained checkpoint | Refuses; names the missing run and the `train` command that creates it | exit 2, no row written | `test_eval_guard.py` |
+| B-013 | `--device cuda` on a machine without CUDA | Refuses; names available devices | exit 2 | `test_device.py` |
+| B-014 | Any stage, on completion | Prints a one-line provenance footer: git SHA (+`-dirty`), manifest hash, device, wall clock; identical content lands in markers/rows (R-010) | — | `test_provenance.py`; MC-02 |
+| B-015 | `analyze` when `HYPOTHESES.md` is absent or unparseable | Emits all other outputs; prints a warning; omits `hypothesis_verdicts.*`; exit 0 | — | `test_analyze_no_hypotheses.py` |
+| B-016 | `train` completing a cell | Prunes all checkpoints but the last; prints checkpoint path and bytes retained | pruning failure is a warning, not a run failure | `test_checkpoint_pruning.py` |
+
+---
+
+## 8. Domain invariants
+
+| ID | Invariant | Scope | Enforcement point | Automated test | Violation impact |
+|---|---|---|---|---|---|
+| I-001 | test-clean, test-other and dev-clean are never perturbed, subsetted, or trained on; the stress set is a derived read-only copy of test-clean | whole pipeline | `pipeline.prepare` builds test/dev/stress outside the pool tree; `domain.pools` rejects any non-train split as a pool source; `pipeline.train` asserts its dataset root is under `data/cells/` | `test_no_test_leakage.py` (asserts pool ∩ test-set clip ids = ∅ for all cells; asserts pool source split ∈ train splits) | All results invalid |
+| I-002 | Every cell trains with byte-identical recipe hyperparameters; only data and seed differ | train | `pipeline.train` hashes the resolved recipe and writes `recipe_hash` into marker and row; refuses if it differs from any prior completed run of this manifest | `test_recipe_identical.py` (enumerate all cells, assert one distinct `recipe_hash`) | Cross-cell comparisons invalid |
+| I-003 | For fixed (manifest, seed) on one platform (D-10), `prepare` and `perturb` outputs are bit-reproducible | prepare, perturb | all randomness via `derive_seed`; sorted, canonical JSONL emission; fixed encoder settings | `test_determinism.py` (run twice into two trees, compare SHA-256 of every output file) | Resumability and audit trail break |
+| I-004 | `HYPOTHESES.md` is committed before the first `analyze` output exists and `analyze` never edits it | analyze | `analyze` opens it `"r"` only; asserts its git-tracked commit is an ancestor of HEAD and predates any file in `results/analysis/` | `test_hypotheses_readonly.py` (mode + mtime + no-write assertion) | Pre-registration claim is false |
+| I-005 | A results row exists only for a completed evaluation; no partial rows | eval | row written to `*.tmp` then `os.replace` into `results/rows/`, after WER/CER for the whole test set is computed | `test_eval_atomicity.py` (kill mid-eval; assert no row, then rerun completes) | Curves computed from garbage |
+| I-006 | Pools are immutable after `prepare`; `perturb` writes only new cell directories | perturb | pool dirs `chmod a-w` after marker; `perturb` opens pool files read-only; D-13 reference-only cells cannot write audio | `test_pool_immutable.py` (digest pool tree before/after a full perturb) | Silent cross-contamination of cells |
+| I-007 | Perturbation output is independent of processing order, worker count, and resumption point | perturb | per-clip `derive_seed(manifest_hash, cell_id, seed, clip_id)`; no shared RNG state | `test_order_independence.py` (workers=1 vs 4, shuffled input order, partial-then-resume ⇒ identical digests) | Determinism claim (I-003) is unverifiable in practice |
+| I-008 | A `_COMPLETE` marker is written last, atomically, and only after its unit's outputs are durable | all stages | `runtime.markers.finalize()` fsyncs outputs and the directory before `os.replace` of the marker | `test_marker_protocol.py` (crash injection at each write point ⇒ never a marker without complete outputs) | Interrupted work is silently treated as done |
+| I-009 | A unit with a marker whose `manifest_hash`/`unit_params_hash` differs from the current manifest is never used or silently rebuilt | all stages | drift check at unit start (B-008) | `test_drift.py` | Results mix incompatible configurations |
+| I-010 | The stress set is built exactly once from test-clean and is never regenerated, mutated, or used for training | prepare, eval | built under `data/stress/`, `chmod a-w`, marker-guarded; `eval` opens read-only | `test_stress_set.py` | Stress-set WER not comparable across cells |
+| I-011 | Noise-donor clips are disjoint from every pool, every cell, and every test/dev split | prepare, perturb | donor partition selected first from train-clean-100 and excluded from the pool candidate index | `test_donor_disjoint.py` | Babble noise leaks training/eval audio; SNR results contaminated |
+| I-012 | Achieved SNR of an acoustic cell is within ±1 dB of the manifest target | perturb | `domain.acoustic` solves the noise gain analytically from measured active-speech power; per-clip achieved SNR recorded in `qc.parquet` | `test_snr_accuracy.py` (synthetic fixtures, property test over targets) | The acoustic axis measures an unknown dose |
+| I-013 | `results/rows/` is append-only and write-once per (cell, seed, test_set); re-eval refuses unless `--force` | eval | existence check + `os.replace` into a name that encodes the key | `test_results_append_only.py` | Duplicate/overwritten rows silently change every curve |
+| I-014 | `train`, `eval`, `analyze` perform no network I/O | those stages | `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` set by the runtime for these stages; model presence checked as a precondition | `test_offline.py` (socket-blocking fixture around a smoke train/eval/analyze) | Long runs fail mid-flight; offline constraint violated |
+| I-015 | Realised label-noise rate is within ±1 percentage point of the target, and `alignment.jsonl` reconstructs the corrupted transcript from the original exactly | perturb | `domain.labelnoise` counts operations against word count; alignment emitted in the same pass | `test_labelnoise_rate.py`, `test_alignment_replay.py` | The label-noise axis measures an unknown dose; R-011 audit is worthless |
+| I-016 | Exit codes follow D-07 for every subcommand and every documented failure path | cli | single exception→code mapping in `cli.main`; no bare `sys.exit` elsewhere | `test_exit_codes.py` (parametrised over B-001…B-016 failure paths) | Automation cannot distinguish "bad input" from "crashed" |
+| I-017 | The committed tree contains no credentials and no absolute local paths | repo | pre-commit + test scanning tracked files | `test_publishable.py` | Repo cannot be published (README Constraints) |
+| I-018 | `analyze` output is a pure function of `results.parquet` + `HYPOTHESES.md` + manifest | analyze | analyze reads no other state; figures regenerated wholesale into a temp dir then swapped | `test_analyze_pure.py` (regenerate twice; compare backing Parquet exactly, images by data digest) | Published figures are not reproducible from published data (R-005) |
+
+I-001–I-006 are EXISTING (from README). I-007–I-018 are NEW. None RELAXED or
+REMOVED; the one requirement *reduction* in this plan is D-04's removal of an
+arithmetically impossible manifest level, which is a scope correction requiring
+human approval at the Stage-1 gate.
+
+---
+
+## 9. Failure handling
+
+| Condition | Detected at | Behaviour | Exit | Cleanup |
+|---|---|---|---|---|
+| Invalid manifest | load, before any work | field path + expected type (B-007) | 2 | none needed |
+| Download failure / checksum mismatch | prepare | fail that split; other splits proceed; pool depending on it is not marked complete | 1 | partial tarball + partial extraction deleted |
+| Undecodable clip | prepare, perturb | quarantine to `data/quarantine/`, QC row with `reason`, run continues, count in summary (B-006) | 0 | — |
+| Quarantine rate > manifest `max_quarantine_frac` (default 0.01) for a unit | prepare, perturb | abort that unit as a data-integrity failure rather than silently shrinking a pool | 1 | unit's outputs removed, no marker |
+| Missing cell dataset at `train` | train precondition | B-002 message | 2 | no `runs/` dir created |
+| Missing checkpoint at `eval` | eval precondition | B-012 message | 2 | no row |
+| Interrupted training | next `train` | resume from `checkpoint-last` if the marker is absent but a checkpoint is valid; else restart that cell cleanly (B-003) | 0 | stale optimiser state discarded on invalid checkpoint |
+| Marker drift | any stage | B-008 refusal | 2 | outputs untouched |
+| Concurrent invocation | any stage | B-010 refusal | 2 | — |
+| CUDA OOM | train | one automatic retry with gradient checkpointing forced on and per-device batch halved *only if* grad-accum is doubled to preserve the effective batch (I-002 preserved); if it fails again, abort the cell naming the OOM | 1 | partial checkpoint dir removed |
+| Out of disk | any stage | fail loudly naming the path and bytes required; marker protocol guarantees rebuild | 1 | partial unit removed |
+| Missing cells at `analyze` | analyze | explicit list of missing cells, warning, no interpolation (B-004) | 0 | — |
+| Missing/unparseable `HYPOTHESES.md` | analyze | B-015 | 0 | — |
+| Requested device unavailable | cli | B-013 | 2 | — |
+| Under-determined fit (<3 hour levels for a power law) | analyze | emit the table, omit the fit, warn, mark dependent hypotheses `inconclusive` | 0 | — |
+
+Global rule: any unhandled exception is logged with its unit id and mapped to
+exit 1; no stage ever writes a `_COMPLETE` marker on an exception path.
+
+---
+
+## 10. Concurrency model
+
+Single process per unit of work; parallelism only where determinism is
+provable.
+
+| Level | Model | Determinism basis |
+|---|---|---|
+| Across processes | advisory `flock` on `.lock` per pool/cell/run; second invocation refused (B-010) | mutual exclusion |
+| `prepare`, `perturb` | `ProcessPoolExecutor(max_workers=--workers, default=min(8, cpu_count))` over clips | per-clip `derive_seed` (I-007); results collected and written in sorted `clip_id` order |
+| `train` | single device, single process (Non-goal: no multi-GPU); `DataLoader(num_workers=2, worker_init_fn=derive_seed(...), generator=seeded)` | seeded sampler + worker seeding; `torch.use_deterministic_algorithms(True, warn_only=True)`, `cudnn.deterministic=True`, `cublas_workspace_config` set |
+| `eval` | single process, batched greedy decoding, batch order fixed by sorted `clip_id` | no sampling (`num_beams=1`, `do_sample=False`, temperature 0) |
+| `analyze` | single process; bootstrap resampling vectorised under `derive_seed(manifest_hash, "bootstrap", hyp_id)` | seeded RNG, fixed resample count |
+| Across cells | the user may run cells on separate machines/shells; per-cell locks and per-key row files make this safe | write-once row keys (I-013) |
+
+No shared mutable state, no threads in domain code, no global RNG use anywhere
+(`random`/`np.random` module-level functions are banned by a lint rule; only
+explicitly constructed `Generator`s are allowed).
+
+---
+
+## 11. Automated-test strategy
+
+Runner: `pytest -q`, target < 90 s on CPU for the whole suite excluding the
+smoke chain. All tests read `fixtures/librispeech-mini/` (D-12); none touch the
+network (a session-wide socket-blocking fixture enforces this).
+
+| Tier | Tests | Covers |
+|---|---|---|
+| Unit (pure `domain/`) | manifest validation matrix (bad type/range/unknown-field/missing-field ⇒ exact field path); cell-id and params-hash stability against a golden list; QC formulas on synthetic signals; label-noise op counting; SNR gain solving; power-law fit against an analytically known curve; bootstrap CI coverage on synthetic data; D-06 verdict rule truth table; clean-hour equivalence inversion incl. the out-of-support case | R-005, R-007, R-008, R-012, D-06, I-012, I-015 |
+| Property (`hypothesis`) | label-noise realised rate within ±1 pp over rates ∈[0,0.5] × word counts ∈[1,200]; SNR within ±1 dB over targets ∈[0,30] dB × signal levels; alignment log replays to the corrupted transcript for any input; pool allocation never exceeds achievable hours and never repeats a clip; `derive_seed` order-independence | I-007, I-012, I-015, D-04 |
+| Integration (CPU, fixtures) | `prepare→perturb→train(1 step)→eval→analyze` chain; resumability (SIGKILL at each stage, re-run, assert completion and identical digests); drift refusal; lock contention; quarantine of an injected corrupt clip; missing-cell `analyze` warning path; offline enforcement | R-006, R-009, B-001…B-016, I-005, I-008, I-009, I-013, I-014 |
+| Contract | exit-code matrix over every documented failure path; `results.parquet` schema (column names, dtypes, non-null, key uniqueness); `results/analysis/` file inventory | I-016, R-004, R-010 |
+| Repo hygiene | no credentials / absolute paths in tracked files; license + NOTICE present; `experiments.yaml` validates against the shipped schema; `HYPOTHESES.md` parses and every `hyp_id` maps to an axis in the manifest | I-017, I-004, R-007 |
+| Static | `ruff check`, `ruff format --check`, `mypy --strict` on `audio_data_value/` | README Verification |
+| Smoke chain | `prepare --smoke && perturb --smoke && train --smoke && eval --smoke && analyze --smoke` ⇒ `SMOKE OK`, budget ≤ 15 min CPU (asserted with a 900 s timeout) | R-009, B-005 |
+
+Not automatable and therefore explicitly manual (§12): figure legibility, the
+label-noise listening/reading audit, real GPU behaviour, real download and
+checksum against OpenSLR, full-grid disk budget.
+
+---
+
+## 12. Manual-test strategy
+
+| ID | Check | Method | Pass criterion |
+|---|---|---|---|
+| MC-01 | Manifest error messages are actionable | corrupt three fields (wrong type, out-of-range rate, unknown key) and read the output | each names the YAML path and what was expected, with no traceback |
+| MC-02 | Provenance is real | `git rev-parse HEAD` vs. the row/marker/footer values, incl. the `-dirty` flag on a dirty tree | exact match |
+| MC-03 | Real download and checksum | run `prepare` (non-smoke) for `dev-clean`; then corrupt a byte of the tarball and re-run | first succeeds; second fails naming the file and both hashes; no pool marked complete |
+| MC-04 | Perturbation audibility | listen to 5 clips per acoustic level; view spectrograms for `ds8k` and `mp3_32k` | degradation is audible/visible and matches the declared level |
+| MC-05 | Label-noise audit (R-011) | spot-audit 20 clips: `alignment.jsonl` vs. original and corrupted transcripts | every op reproduces; realised rate matches the target |
+| MC-06 | Full-cell GPU run | run one 25 h cell end-to-end on a 16 GB GPU; watch `nvidia-smi` peak | completes; peak VRAM < 16 GB; no OOM retry triggered |
+| MC-07 | Kill-and-resume under load | SIGKILL `train` mid-cell on the GPU run, re-run the same command | resumes or cleanly restarts that cell; other cells skipped with one line each (B-003) |
+| MC-08 | Figure legibility | inspect every PNG and SVG in `results/analysis/` | axes labelled with units, CIs visible, legend readable, no clipped text, readable at 800 px wide and in greyscale |
+| MC-09 | Disk budget | `du -sh data runs results` after the full grid (or extrapolate from the 25 h cells) | ≤ 120 GB projected |
+| MC-10 | Publishability | fresh `git clone` into a new path; run the smoke chain; grep for absolute paths, tokens | `SMOKE OK`; no secrets; no host-specific paths; LICENSE and NOTICE present |
+| MC-11 | Analysis reproduces from data alone | delete `results/analysis/`, re-run `analyze` from `results.parquet` only | byte-identical backing Parquet; figures visually identical (I-018) |
+| MC-12 | Pre-registration integrity | `git log --follow HYPOTHESES.md` vs. first commit touching `results/analysis/` | hypotheses commit strictly precedes (I-004) |
+
+---
+
+## 13. Requirement traceability
+
+| Requirement | Behavior | Invariant | Component | Automated test | Manual check |
+|---|---|---|---|---|---|
+| R-001 | B-001, B-009 | I-001, I-003, I-006, I-010, I-011 | `pipeline.prepare`, `domain.pools`, `adapters.download` | `test_pools_capacity`, `test_determinism`, `test_pool_immutable`, `test_donor_disjoint` | MC-03 |
+| R-002 | B-011 | I-003, I-006, I-007, I-012, I-015 | `pipeline.perturb`, `domain.labelnoise`, `domain.acoustic` | `test_order_independence`, `test_snr_accuracy`, `test_labelnoise_rate`, `test_perturb_integration` | MC-04, MC-05 |
+| R-003 | B-002, B-003, B-016 | I-002, I-014 | `pipeline.train`, `runtime.device` | `test_recipe_identical`, `test_train_guard`, `test_checkpoint_pruning`, `test_offline` | MC-06, MC-07 |
+| R-004 | B-012 | I-001, I-005, I-010, I-013 | `pipeline.eval`, `adapters.audio`, `jiwer` | `test_eval_guard`, `test_eval_atomicity`, `test_results_append_only`, `test_results_schema`, `test_wer_fixtures` | — |
+| R-005 | B-004, B-015 | I-018 | `pipeline.analyze`, `domain.stats` | `test_powerlaw_fit`, `test_bootstrap_ci`, `test_equivalence`, `test_analyze_pure` | MC-08, MC-11 |
+| R-006 | B-003, B-008, B-011 | I-008, I-009 | `runtime.markers`, all pipelines | `test_marker_protocol`, `test_drift`, `test_resume_all_stages` | MC-07 |
+| R-007 | B-007 | I-002, I-009 | `manifest` | `test_manifest_validation`, `test_shipped_manifest_valid`, `test_no_params_in_code` | MC-01 |
+| R-008 | B-001, B-006, B-011 | I-012 | `domain.qc`, `pipeline.prepare`, `pipeline.perturb` | `test_qc_metrics`, `test_quarantine`, `test_qc_schema` | — |
+| R-009 | B-005 | I-014 | all pipelines, `--smoke` path | `test_smoke_chain` (≤ 900 s) | MC-10 |
+| R-010 | B-014 | — | `runtime.provenance` | `test_provenance`, `test_results_schema` | MC-02 |
+| R-011 | B-011 | I-015 | `domain.labelnoise` | `test_alignment_replay` | MC-05 |
+| R-012 | B-015 | I-004 | `domain.stats`, `pipeline.analyze` | `test_verdict_rule`, `test_hypotheses_readonly` | MC-12 |
+| R-013 | B-014 | — | `pipeline.train`, `runtime.provenance` | `test_ledger_schema` | MC-06 |
+| Constraints: offline | — | I-014 | `runtime` | `test_offline` | MC-10 |
+
+codex
+# Adversarial Principal Engineer Review
+
+## Findings
+
+### ADV-001 — Critical — The planned grid cannot produce the required clean-hour exchange rates
+
+- **Affected behavior or invariant:** R-005; the central claim that the framework quantifies how many degraded hours equal one clean hour.
+- **Evidence:** README requires “power-law fits of WER vs. hours per quality level” and a clean-hour-equivalence table. PROJECT_PLAN D-14 fixes label-noise and acoustic conditions at 25 h, while only clean quantity has 5/10/25/50 h.
+- **Concrete failure scenario:** A 25 h, 20%-label-noise run produces 14% WER. Inverting the clean-data curve may label it “equivalent to 9 clean hours,” but nothing establishes how 10, 25, or 50 hours of 20%-noisy data scale. The result is a clean-equivalent score for one point, not an exchange rate between noisy and clean hours.
+- **Recommended correction:** Either add at least three hour levels for every quality condition intended to have a power-law fit, or narrow the stated research question and R-005 to pointwise clean-equivalent performance at a fixed 25 h.
+- **Proposed verification:** Before implementation, generate the planned analysis table from a schema-only synthetic grid. Reject the manifest if any requested per-quality fit has fewer than three distinct hour levels.
+
+### ADV-002 — Critical — The analysis inputs are internally contradictory and insufficient for clip-level confidence intervals
+
+- **Affected behavior or invariant:** R-004, R-005, I-005, I-018; authoritative result ownership and bootstrap correctness.
+- **Evidence:** README R-004 says evaluation appends aggregate rows to `results/results.parquet`; R-005 says analysis operates from that file alone. PROJECT_PLAN proposes append-only `results/rows/`, an aggregate compaction, and “bootstrap over (seed, clip),” but its `ResultRow` contains only aggregate WER/CER. The later README interface instead declares per-clip files authoritative and says `results.parquet` is never authoritative.
+- **Concrete failure scenario:** Aggregate WER rows contain no per-clip error counts, so clip resampling cannot be reconstructed. An implementation may bootstrap aggregate rows, silently treating three seeds as the full sample, while still producing plausible confidence intervals and passing schema tests.
+- **Recommended correction:** Establish one data contract. Prefer immutable per-clip evaluation records containing reference length and S/D/I/H counts, plus a derived aggregate view. Amend the “from `results.parquet` alone” requirement if the authoritative artifact becomes a published result bundle.
+- **Proposed verification:** Delete all runs and analysis outputs, retain only the explicitly documented authoritative publication inputs, and reproduce every estimate and CI exactly. Include a test that recomputes corpus WER directly from per-clip counts.
+
+### ADV-003 — Critical — Fixed epochs confound data quantity with training compute
+
+- **Affected behavior or invariant:** The causal interpretation of the quantity curve and all clean-hour equivalences.
+- **Evidence:** D-02 uses two epochs for every cell. RSK-03 acknowledges that larger pools therefore receive more optimizer steps and calls the resulting exponent a “data+compute effect.”
+- **Concrete failure scenario:** The 50 h condition outperforms 5 h because it receives ten times as many updates, not because those additional hours are intrinsically valuable. The resulting “value of an hour” cannot distinguish data value from compute allocation.
+- **Recommended correction:** Pre-register the estimand. Either use a fixed-step primary comparison, add fixed-step and fixed-epoch arms, or explicitly rename the result as the value of data under a fixed-epoch training policy. Merely recording `n_steps` does not remove the confound.
+- **Proposed verification:** Run a small pilot with crossed hour count and step budget. Confirm whether the inferred ordering and equivalence materially change when steps are controlled.
+
+### ADV-004 — Critical — The proposed confidence intervals do not represent experiment-level uncertainty
+
+- **Affected behavior or invariant:** Statistical defensibility, hypothesis verdicts, and CI interpretation.
+- **Evidence:** Acoustic and diversity cells have one seed. D-06 issues supported/refuted verdicts when bootstrap CIs exclude zero. The plan proposes bootstrapping both clips and seeds without defining the hierarchical resampling procedure.
+- **Concrete failure scenario:** Thousands of test clips yield a very narrow clip-bootstrap CI around one fortuitous training run. An acoustic hypothesis is declared “supported” even though another training seed could reverse the effect.
+- **Recommended correction:** Separate test-sample uncertainty from training-run uncertainty. Do not issue population-level verdicts for axes with one independent training replicate. Increase independent run counts or label those results descriptive/exploratory.
+- **Proposed verification:** Use a hierarchical simulation with known between-run variance. Demonstrate nominal CI coverage and confirm that one-run conditions cannot receive confirmatory verdicts.
+
+### ADV-005 — High — “Seed” and “replicate” do not have a stable experimental meaning
+
+- **Affected behavior or invariant:** Comparability, paired analysis, provenance, and variance estimation.
+- **Evidence:** The brief uses seeds; PROJECT_PLAN keys runs by `(cell_id, seed)` and derives perturbation randomness from that seed. The README interface later switches to `--replicate`, with each replicate apparently controlling both dataset corruption and training.
+- **Concrete failure scenario:** A label-noise replicate changes both corrupted words and optimizer randomness, while its clean control changes only optimizer randomness. The analysis treats results as paired seeds although the randomization units differ.
+- **Recommended correction:** Define distinct `data_seed`, `training_seed`, `subset_seed`, `noise_seed`, and `bootstrap_seed`. Specify which are held common across cells and which constitute independent replicates.
+- **Proposed verification:** Emit a randomization matrix for the entire manifest and assert intended pairing: the same base clips and training seeds across compared levels, with only the treatment-specific random source changing.
+
+### ADV-006 — High — Label-noise behavior is not scientifically specified
+
+- **Affected behavior or invariant:** R-002, R-011, I-015; the meaning of 5%, 10%, and 20% label noise.
+- **Evidence:** The requirements name substitution, deletion, and insertion but do not define their mixture, tokenization, substitution vocabulary, casing, punctuation, insertion positions, or rate denominator. I-015 only checks an aggregate operation count.
+- **Concrete failure scenario:** Substitutions sample uniformly from rare vocabulary, producing nonsensical transcripts far more damaging than realistic annotation errors. Another valid-looking implementation samples nearby common words. Both achieve exactly 10% operations but measure different interventions.
+- **Recommended correction:** Pre-register token normalization, operation probabilities, sampling vocabulary and frequency distribution, treatment of empty/one-word transcripts, insertion accounting, and whether the rate is exact globally or stochastic per clip.
+- **Proposed verification:** Golden transcript fixtures must specify exact corrupted output and alignment under fixed seeds. Add distributional tests for operation mix and replacement-token frequencies, not only total rate.
+
+### ADV-007 — High — Acoustic treatment identity is ambiguous
+
+- **Affected behavior or invariant:** R-002, I-012, stress-set comparability, and dose-response interpretation.
+- **Evidence:** D-01 defines pink, white, and eight-speaker babble noise, but the grid has only `snr20`, `snr10`, and `snr5`; it never states which noise is used, whether noise types are mixed, or whether they are separate treatments. Stress-set noise is likewise described only as 5 dB.
+- **Concrete failure scenario:** Different workers or future edits select different noise types for the same `snr10` level. Target SNR remains correct, so I-012 passes, while the acoustic content—and WER—changes materially.
+- **Recommended correction:** Make noise type, donor-selection rule, active-speech estimator, clipping policy, channel policy, and gain normalization explicit manifest dimensions. Give the stress set an independently frozen treatment identity.
+- **Proposed verification:** Require per-clip treatment provenance and waveform digests. Test known edge cases including silence, clipping, short donors, resampling, and repeated donor segments.
+
+### ADV-008 — High — The SNR verification can be self-consistent and still wrong
+
+- **Affected behavior or invariant:** I-012 and QC validity.
+- **Evidence:** The same planned active-speech power calculation appears to set the mixing gain and record achieved SNR. Tests use synthetic fixtures and the same target tolerance.
+- **Concrete failure scenario:** Both generation and QC use an incorrect power mask or dB convention. They agree within ±1 dB and every test passes, while an independent standard estimator reports a substantially different SNR.
+- **Recommended correction:** Separate the treatment generator from the verification estimator. Define whether the target is global, active-speech, segmental, or perceptual SNR and document silent-clip behavior.
+- **Proposed verification:** Compare against independently calculated fixtures and at least one external reference implementation; include manually computed numeric cases.
+
+### ADV-009 — High — Pool construction does not preserve a clean quantity experiment
+
+- **Affected behavior or invariant:** Quantity-axis comparability and source-pool immutability.
+- **Evidence:** PROJECT_PLAN describes “speaker-balanced, hour-targeted clip selection” but does not require the 5/10/25/50 h pools to be nested. The later README interface requires nested prefixes, creating a specification mismatch. Reserving noise donors first also changes the candidate population.
+- **Concrete failure scenario:** The 5 h and 10 h pools contain different speakers and chapters. Their WER difference reflects corpus composition rather than five additional hours.
+- **Recommended correction:** Make nested prefix pools a formal invariant for the quantity axis, with a frozen candidate universe and deterministic ordering. Define hour overshoot tolerance and whether entire utterances or chapters are atomic.
+- **Proposed verification:** Assert set inclusion for every adjacent quantity level, identical metadata for shared clips, bounded duration overshoot, and stable selection when unrelated manifest fields change.
+
+### ADV-010 — High — The diversity axis confounds speaker count with speaker identity
+
+- **Affected behavior or invariant:** The claim that speaker diversity, rather than chosen speakers, changes WER.
+- **Evidence:** D-04 compares one 10-speaker pool with one “all speakers” 4 h pool, each at one seed.
+- **Concrete failure scenario:** The selected ten speakers happen to be unusually clean, male, or easy to recognize. Their pool outperforms the broad pool, leading to a false conclusion that diversity hurts.
+- **Recommended correction:** Use multiple independently sampled speaker subsets, stratify relevant attributes where available, and define “all speakers” as a realizable maximum within 4 h. Treat speaker-subset sampling as the experimental replicate.
+- **Proposed verification:** Report the distribution across multiple 10-speaker cohorts and confirm each comparison holds hours, chapter allocation, and clip-duration distribution constant.
+
+### ADV-011 — High — Evaluation normalization and decoding are not frozen in the plan
+
+- **Affected behavior or invariant:** WER/CER comparability and reproducibility.
+- **Evidence:** The plan says “jiwer WER/CER” and greedy decoding but does not define text normalization, punctuation/case handling, Whisper language/task settings, timestamp suppression, forced decoder IDs, special-token removal, or empty-reference behavior. The later README says these live in the manifest, but PROJECT_PLAN does not define them.
+- **Concrete failure scenario:** One path applies Whisper’s English normalizer and another only lowercases text. Both call `jiwer`, pass hand-checked trivial fixtures, and produce materially different headline WER.
+- **Recommended correction:** Add a versioned evaluation-protocol object to the manifest and its hash to every result. Freeze normalization before hypotheses and results.
+- **Proposed verification:** Use adversarial gold cases covering punctuation, apostrophes, numbers, abbreviations, Unicode, empty hypotheses, and empty references. Cross-check corpus-level WER by summing S/D/I/H.
+
+### ADV-012 — High — Evaluation-set policy risks test-set overuse
+
+- **Affected behavior or invariant:** I-001 and validity of final claims.
+- **Evidence:** Every experimental cell is evaluated on test-clean, test-other, and a test-clean-derived stress set. `dev-clean` is downloaded but its purpose is unspecified.
+- **Concrete failure scenario:** Researchers inspect test results while revising the manifest, recipe, hypotheses, or pipeline. The test sets become de facto development sets even though no test clips enter training.
+- **Recommended correction:** Use dev sets for pipeline decisions and reserve test sets for one frozen final execution. Document that no design or hypothesis changes may be informed by test outputs.
+- **Proposed verification:** Provenance should identify protocol-freeze and final-evaluation events. A test-result publication bundle should bind manifest, code, model revision, and hypothesis hashes.
+
+### ADV-013 — High — Concurrent result compaction can lose or omit completed evaluations
+
+- **Affected behavior or invariant:** I-005, I-013, I-018, and “across cells is safe.”
+- **Evidence:** Per-key files are write-once, but PROJECT_PLAN lets `eval` compact them into a shared `results/results.parquet`; analysis reads that shared file. Only per-unit locks are specified, while multiple cells may run in separate shells or machines.
+- **Concrete failure scenario:** Two evaluations finish together. Each reads a different snapshot of row files and atomically replaces `results.parquet`; the last writer omits the other result.
+- **Recommended correction:** Make immutable per-key files authoritative. Perform compaction only under a global results lock, preferably solely in `analyze`, using a snapshot manifest. Define behavior for local filesystems versus NFS.
+- **Proposed verification:** Stress-test dozens of concurrent writers and repeated compactions. Every completed key must appear exactly once, and analysis must record the exact input-file digest set.
+
+### ADV-014 — High — Marker presence does not prove that outputs remain valid
+
+- **Affected behavior or invariant:** R-006, I-006, I-008, and immutable state.
+- **Evidence:** Completion is determined by `_COMPLETE`; pools are protected mainly through `chmod`; markers contain an `output_digest`, but the plan does not require digest verification before every reuse. Copy-on-perturb cells retain references to those pools.
+- **Concrete failure scenario:** A pool audio file is modified after completion. Perturb and train skip preparation because the marker exists and consume the altered bytes under the old provenance.
+- **Recommended correction:** Define whether digests are verified on every read, at stage boundaries, or through a content-addressed index. Treat a mismatch as corruption, not ordinary drift. Do not rely on permission bits as immutability.
+- **Proposed verification:** Modify, truncate, replace, and symlink a marked output, then run every downstream stage. Each must fail before producing new authoritative state.
+
+### ADV-015 — High — Quarantine can destroy comparability or silently change test denominators
+
+- **Affected behavior or invariant:** B-006, fixed-hour treatments, and evaluation comparability.
+- **Evidence:** Undecodable clips are quarantined and processing continues in both prepare and perturb. A unit is aborted only when quarantine exceeds 1%.
+- **Concrete failure scenario:** A codec failure affects only an MP3 cell, removing difficult or long clips. That cell trains on fewer hours than its clean control. If an evaluation clip is quarantined, models may be scored over different denominators.
+- **Recommended correction:** Quarantine source data before pool assignment. Treatment-specific failures should abort the cell unless the same clip is deterministically excluded from every paired condition and actual hours remain within a pre-registered tolerance. Evaluation-set decode failures should fail evaluation.
+- **Proposed verification:** Inject failures correlated with duration and speaker. Confirm either all paired cells retain identical clip identities or the run is rejected.
+
+### ADV-016 — High — OOM recovery contradicts the frozen-recipe invariant
+
+- **Affected behavior or invariant:** I-002 and cross-cell comparability.
+- **Evidence:** PROJECT_PLAN allows an automatic batch-size/accumulation change on OOM, while D-02 says recipe values are fixed. The later README explicitly says there is no runtime recipe override on OOM.
+- **Concrete failure scenario:** Only the 50 h run encounters an OOM and retries with a different microbatch size. Effective batch remains 16, but numerical behavior, batch-normalization-independent accumulation order, memory pressure, and throughput change.
+- **Recommended correction:** Remove adaptive recipe mutation. Establish feasibility with a representative 30-second, worst-case batch before the experiment is frozen; otherwise revise the manifest and invalidate all affected runs.
+- **Proposed verification:** A preflight test must exercise peak-length examples on the target 16 GB GPU. An induced OOM must leave no completed marker and must not change any recipe field.
+
+### ADV-017 — High — Full-fine-tuning feasibility is asserted before being demonstrated
+
+- **Affected behavior or invariant:** The 16 GB constraint and implementation schedule.
+- **Evidence:** D-03 relies on a rough 9–11 GB estimate. Actual validation appears only as late manual check MC-06, after most of the pipeline is scheduled.
+- **Concrete failure scenario:** Whisper-small with 30-second inputs, batch eight, optimizer state, gradient checkpointing, and the selected library versions exceeds 16 GB. Major architecture or recipe changes are then required after manifests and hypotheses are frozen.
+- **Recommended correction:** Move a minimal real-model GPU feasibility spike ahead of architectural hardening. Record peak allocated and reserved memory for worst-case lengths.
+- **Proposed verification:** Complete forward, backward, optimizer step, checkpoint save, checkpoint load, and resumed step on a 16 GB GPU using the exact intended versions and recipe.
+
+### ADV-018 — High — Pre-registration enforcement is not credible
+
+- **Affected behavior or invariant:** I-004 and R-012 verdict credibility.
+- **Evidence:** PROJECT_PLAN proposes checking git ancestry and file timestamps. It also permits analysis without `HYPOTHESES.md`, exiting successfully. RSK-12 leaves hypothesis authorship unresolved. The later README introduces a hypothesis hash and `--post-hoc`, but that mechanism is absent from the plan’s core invariants.
+- **Concrete failure scenario:** Hypotheses are amended in a later commit before analysis; ancestry still holds. File timestamps can be rewritten. Analysis then presents the new hypotheses as pre-registered.
+- **Recommended correction:** Bind the exact hypothesis blob hash into the frozen experiment manifest and every run/result. Require an explicit post-hoc mode after any mismatch. Resolve authorship and approval before experimental outputs can be generated.
+- **Proposed verification:** Test content edits, history rewriting, copied files with old timestamps, missing files, and mismatched hashes. Confirm normal analysis refuses all mismatches and post-hoc artifacts are unmistakably labeled.
+
+### ADV-019 — High — Several planned cuts violate Must requirements or the stated definition of done
+
+- **Affected behavior or invariant:** Scope control and acceptance criteria.
+- **Evidence:** The cut list proposes removing MP3 and 8 kHz perturbations and SVG output, although the README scope requires those perturbations and PNG plus SVG. It also proposes cutting R-012, while the definition of done explicitly requires the verdict table.
+- **Concrete failure scenario:** The project follows its cut list, passes all remaining tests, and is declared complete despite missing required acoustic conditions and deliverables.
+- **Recommended correction:** Divide scope into immutable acceptance requirements and negotiable extensions. Any cut to a Must or definition-of-done item requires an explicit requirements revision, not a plan-level time-pressure decision.
+- **Proposed verification:** Generate an acceptance inventory directly from requirements and fail completion review when a required grid level or artifact is absent.
+
+### ADV-020 — Medium — The smoke implementation order contradicts the smoke requirement
+
+- **Affected behavior or invariant:** R-009 and B-005.
+- **Evidence:** Step 4 declares a green full smoke chain using label noise only; remaining perturbations are not added until step 5. R-009 requires smoke to exercise every perturbation type.
+- **Concrete failure scenario:** CI is green after step 4 and is treated as end-to-end validation even though additive noise, MP3, resampling, and diversity paths have never executed.
+- **Recommended correction:** Call step 4 a vertical-slice test, not the required smoke test. The `SMOKE OK` contract should become available only after every required perturbation is exercised.
+- **Proposed verification:** Smoke output must list every manifest perturbation kind and fail if any registered handler is absent or receives zero clips.
+
+### ADV-021 — High — Supply-chain and archive-extraction risks are omitted
+
+- **Affected behavior or invariant:** Secure preparation, offline reproducibility, and repository safety.
+- **Evidence:** The plan downloads and extracts OpenSLR archives and loads a Hugging Face model, but specifies no safe extraction rules, model revision pin, artifact hash, serialization restrictions, timeout/size limits, or subprocess safety for ffmpeg.
+- **Concrete failure scenario:** A compromised or malformed tarball writes outside `data/raw` through `../` or symlink entries. A mutable model tag later resolves to different weights. An ffmpeg invocation constructed through a shell interprets a crafted path.
+- **Recommended correction:** Validate archive members and extraction size; reject links and path escapes; pin model/processor revisions and hashes; prefer safe weight formats; invoke codecs without a shell; enforce download timeouts and maximum sizes.
+- **Proposed verification:** Use malicious tar fixtures, symlink/path-traversal cases, oversized entries, poisoned filenames, mutable-revision simulations, and network denial after cache preparation.
+
+### ADV-022 — Medium — Manifest hashing causes avoidable invalidation while failing to define semantic compatibility
+
+- **Affected behavior or invariant:** I-009, resumability, and provenance.
+- **Evidence:** Per-clip seeds incorporate the whole `manifest_hash`; drift checks also compare that hash. D-08 claims changed fields can be named, while no semantic diff or field-dependency model is defined.
+- **Concrete failure scenario:** Adding an unrelated figure style or test-set display label changes every perturbation seed and invalidates all training data. Conversely, a behavior-changing code edit may preserve the manifest hash and leave old outputs apparently reusable.
+- **Recommended correction:** Hash normalized, stage-specific semantic inputs and code/protocol versions separately. Do not seed data generation from unrelated manifest fields.
+- **Proposed verification:** Maintain a compatibility matrix showing which field changes invalidate which stages. Property-test irrelevant changes for stable outputs and relevant changes for mandatory drift.
+
+### ADV-023 — Medium — “Exactly hours” and maximum-speaker behavior are untestable as written
+
+- **Affected behavior or invariant:** Pool construction, diversity control, and reported `hours_actual`.
+- **Evidence:** Requirements call pools 5/10/25/50 h, while clips are indivisible. No overshoot/undershoot policy is defined. “All speakers” at 4 h also lacks a minimum contribution per speaker.
+- **Concrete failure scenario:** One implementation stops below the target; another includes the crossing clip and overshoots. Both report a “25 h” pool. An “all speakers” pool contains one very short clip from many speakers, giving a nominal speaker count with little useful diversity exposure.
+- **Recommended correction:** Specify duration tolerance, crossing-clip policy, rounding, minimum clips/duration per speaker, and what value analysis uses.
+- **Proposed verification:** Use adversarial duration distributions and speaker inventories. Assert deterministic allocation, bounded deviation, and minimum speaker contribution.
+
+### ADV-024 — Medium — Tests can pass while validating the implementation against itself
+
+- **Affected behavior or invariant:** Verification credibility.
+- **Evidence:** SNR tests mirror the planned gain formula; deterministic tests compare two runs of the same implementation; manifest goldens validate enumeration rather than scientific intent; WER tests emphasize hand-checked fixtures; most real paths are manual.
+- **Concrete failure scenario:** A shared normalization error exists in both production and fixture-generation code. Deterministic wrong outputs match exactly, synthetic statistics pass, smoke completes, and the scientific results remain invalid.
+- **Recommended correction:** Use independent oracles, externally prepared golden data, metamorphic tests, mutation testing, and negative controls. Tests must target semantic outcomes, not just stable files.
+- **Proposed verification:** Deliberately inject plausible defects—swapped SNR sign, wrong WER denominator, shuffled speaker labels, reused test data, lost result row—and confirm distinct tests fail for the intended reason.
+
+### ADV-025 — Medium — The architecture is overengineered ahead of the scientific protocol
+
+- **Affected behavior or invariant:** Delivery risk and unnecessary scope.
+- **Evidence:** The plan front-loads four layers, generalized markers, crash injection, fsync protocols, process pools, drift diffs, provenance footers, stable exit-code matrices, and broad manual checks before validating the core estimand or GPU recipe.
+- **Concrete failure scenario:** Significant effort is spent making an invalid experiment perfectly resumable and deterministic. Time pressure then forces scientifically required conditions to be cut.
+- **Recommended correction:** Reduce early scope to a frozen protocol, one secure preparation path, one perturbation, one real training run, per-clip evaluation, and independent analysis validation. Add generalized orchestration only after the experiment is demonstrably meaningful.
+- **Proposed verification:** Each planned component must map to a blocking requirement or a measured operational risk. Defer components without such a mapping.
+
+### ADV-026 — Medium — AI-generated code is likely to produce plausible but scientifically wrong behavior
+
+- **Affected behavior or invariant:** Domain correctness across audio, statistics, checkpointing, and provenance.
+- **Evidence:** The plan contains many compact verbal algorithms—pink noise, active-speech SNR, alignment replay, hierarchical bootstrap, power-law inversion, deterministic training, atomic durability—whose correctness depends on details not specified.
+- **Concrete failure scenario:** Generated code uses amplitude ratios where power ratios are required, bootstraps individual words as independent observations, resumes the model but not scheduler/RNG state, or hashes noncanonical package-version dictionaries. Code compiles and smoke tests pass.
+- **Recommended correction:** Provide mathematical specifications and worked examples for every scientific primitive. Require focused human review for statistics, audio DSP, checkpoint restoration, and state transitions. Prohibit duplicated “reference” logic generated from the same prompt.
+- **Proposed verification:** Add independent numeric goldens, checkpoint equivalence tests comparing uninterrupted and resumed trajectories, statistical coverage simulations, and review checklists tied to each domain invariant.
+
+## Blocking findings
+
+The project should not proceed to broad implementation until these are resolved:
+
+- **ADV-001:** The grid does not support the required per-quality scaling curves or genuine hour exchange rates.
+- **ADV-002:** The authoritative analysis data contract is contradictory and cannot support clip bootstrapping as specified.
+- **ADV-003:** The primary quantity result is confounded with compute.
+- **ADV-004:** Confirmatory confidence intervals and verdicts are invalid for one-run axes.
+- **ADV-005:** Experimental seed and replicate semantics are unstable.
+- **ADV-007:** Acoustic treatment identity is undefined.
+- **ADV-009:** Quantity-pool nesting and selection comparability are not invariant.
+- **ADV-011:** Evaluation normalization and decoding are not frozen.
+- **ADV-013:** Shared compaction is unsafe under the documented concurrency model.
+- **ADV-016:** OOM recovery contradicts the fixed-recipe invariant.
+- **ADV-018:** Pre-registration enforcement is inadequate.
+- **ADV-019:** The cut policy contradicts mandatory scope.
+
+## Non-blocking improvements
+
+- Specify exact-hour allocation and speaker-contribution rules.
+- Replace self-referential tests with independent scientific oracles.
+- Harden downloads, extraction, model acquisition, and codec invocation.
+- Use stage-specific semantic hashes rather than the whole manifest as every seed.
+- Defer generalized process parallelism, elaborate exit-code coverage, and exhaustive crash injection until the scientific vertical slice is valid.
+- Add explicit negative controls, including zero label noise, no-op acoustic processing, and zero-shot evaluation.
+
+## Suggested plan changes
+
+1. Freeze the research estimand, causal comparison, normalization, decoding, seed structure, and hypothesis rules.
+2. Decide whether the project measures fixed-compute data value, fixed-epoch policy value, or both.
+3. Redesign the grid so every claimed quality-specific scaling curve has sufficient hour levels and independent replicates.
+4. Define immutable per-clip evaluation records as the authoritative publication input; make all aggregate files derived.
+5. Validate the statistical procedure through coverage simulations before producing verdicts.
+6. Perform an exact-recipe Whisper-small feasibility spike on a 16 GB GPU.
+7. Implement secure dataset acquisition and deterministic nested pool construction.
+8. Validate one perturbation with independent numeric and semantic goldens.
+9. Complete one real end-to-end cell, including uninterrupted-versus-resumed equivalence.
+10. Add remaining required perturbations and only then establish the contractual smoke chain.
+11. Add concurrency, compaction, recovery, provenance, and operational hardening.
+12. Run frozen dev experiments, approve the protocol, and reserve test evaluation for the final execution.
+
+Under time pressure, cut or defer generalized multiprocessing, babble noise if it is not a required treatment, the cost ledger, automatic hypothesis prose/verdict rendering, elaborate drift explanations, and optional zero-shot anchoring. Do not cut required perturbations, authoritative per-clip results, statistical validity, test isolation, or protocol freezing without revising the requirements.
+
+## Overall assessment
+
+The plan is operationally detailed but scientifically under-specified at its most important boundaries. It could produce a deterministic, resumable, well-tested pipeline whose headline clean-hour equivalences and confidence intervals do not answer the stated research question.
+
+The dominant risk is not implementation failure; it is polished invalid inference. The data contract, experimental design, statistical unit of replication, evaluation protocol, and fixed-compute versus fixed-epoch estimand must be corrected before architecture and orchestration work can be considered safe to begin.
+tokens used
+55,859
+# Adversarial Principal Engineer Review
+
+## Findings
+
+### ADV-001 — Critical — The planned grid cannot produce the required clean-hour exchange rates
+
+- **Affected behavior or invariant:** R-005; the central claim that the framework quantifies how many degraded hours equal one clean hour.
+- **Evidence:** README requires “power-law fits of WER vs. hours per quality level” and a clean-hour-equivalence table. PROJECT_PLAN D-14 fixes label-noise and acoustic conditions at 25 h, while only clean quantity has 5/10/25/50 h.
+- **Concrete failure scenario:** A 25 h, 20%-label-noise run produces 14% WER. Inverting the clean-data curve may label it “equivalent to 9 clean hours,” but nothing establishes how 10, 25, or 50 hours of 20%-noisy data scale. The result is a clean-equivalent score for one point, not an exchange rate between noisy and clean hours.
+- **Recommended correction:** Either add at least three hour levels for every quality condition intended to have a power-law fit, or narrow the stated research question and R-005 to pointwise clean-equivalent performance at a fixed 25 h.
+- **Proposed verification:** Before implementation, generate the planned analysis table from a schema-only synthetic grid. Reject the manifest if any requested per-quality fit has fewer than three distinct hour levels.
+
+### ADV-002 — Critical — The analysis inputs are internally contradictory and insufficient for clip-level confidence intervals
+
+- **Affected behavior or invariant:** R-004, R-005, I-005, I-018; authoritative result ownership and bootstrap correctness.
+- **Evidence:** README R-004 says evaluation appends aggregate rows to `results/results.parquet`; R-005 says analysis operates from that file alone. PROJECT_PLAN proposes append-only `results/rows/`, an aggregate compaction, and “bootstrap over (seed, clip),” but its `ResultRow` contains only aggregate WER/CER. The later README interface instead declares per-clip files authoritative and says `results.parquet` is never authoritative.
+- **Concrete failure scenario:** Aggregate WER rows contain no per-clip error counts, so clip resampling cannot be reconstructed. An implementation may bootstrap aggregate rows, silently treating three seeds as the full sample, while still producing plausible confidence intervals and passing schema tests.
+- **Recommended correction:** Establish one data contract. Prefer immutable per-clip evaluation records containing reference length and S/D/I/H counts, plus a derived aggregate view. Amend the “from `results.parquet` alone” requirement if the authoritative artifact becomes a published result bundle.
+- **Proposed verification:** Delete all runs and analysis outputs, retain only the explicitly documented authoritative publication inputs, and reproduce every estimate and CI exactly. Include a test that recomputes corpus WER directly from per-clip counts.
+
+### ADV-003 — Critical — Fixed epochs confound data quantity with training compute
+
+- **Affected behavior or invariant:** The causal interpretation of the quantity curve and all clean-hour equivalences.
+- **Evidence:** D-02 uses two epochs for every cell. RSK-03 acknowledges that larger pools therefore receive more optimizer steps and calls the resulting exponent a “data+compute effect.”
+- **Concrete failure scenario:** The 50 h condition outperforms 5 h because it receives ten times as many updates, not because those additional hours are intrinsically valuable. The resulting “value of an hour” cannot distinguish data value from compute allocation.
+- **Recommended correction:** Pre-register the estimand. Either use a fixed-step primary comparison, add fixed-step and fixed-epoch arms, or explicitly rename the result as the value of data under a fixed-epoch training policy. Merely recording `n_steps` does not remove the confound.
+- **Proposed verification:** Run a small pilot with crossed hour count and step budget. Confirm whether the inferred ordering and equivalence materially change when steps are controlled.
+
+### ADV-004 — Critical — The proposed confidence intervals do not represent experiment-level uncertainty
+
+- **Affected behavior or invariant:** Statistical defensibility, hypothesis verdicts, and CI interpretation.
+- **Evidence:** Acoustic and diversity cells have one seed. D-06 issues supported/refuted verdicts when bootstrap CIs exclude zero. The plan proposes bootstrapping both clips and seeds without defining the hierarchical resampling procedure.
+- **Concrete failure scenario:** Thousands of test clips yield a very narrow clip-bootstrap CI around one fortuitous training run. An acoustic hypothesis is declared “supported” even though another training seed could reverse the effect.
+- **Recommended correction:** Separate test-sample uncertainty from training-run uncertainty. Do not issue population-level verdicts for axes with one independent training replicate. Increase independent run counts or label those results descriptive/exploratory.
+- **Proposed verification:** Use a hierarchical simulation with known between-run variance. Demonstrate nominal CI coverage and confirm that one-run conditions cannot receive confirmatory verdicts.
+
+### ADV-005 — High — “Seed” and “replicate” do not have a stable experimental meaning
+
+- **Affected behavior or invariant:** Comparability, paired analysis, provenance, and variance estimation.
+- **Evidence:** The brief uses seeds; PROJECT_PLAN keys runs by `(cell_id, seed)` and derives perturbation randomness from that seed. The README interface later switches to `--replicate`, with each replicate apparently controlling both dataset corruption and training.
+- **Concrete failure scenario:** A label-noise replicate changes both corrupted words and optimizer randomness, while its clean control changes only optimizer randomness. The analysis treats results as paired seeds although the randomization units differ.
+- **Recommended correction:** Define distinct `data_seed`, `training_seed`, `subset_seed`, `noise_seed`, and `bootstrap_seed`. Specify which are held common across cells and which constitute independent replicates.
+- **Proposed verification:** Emit a randomization matrix for the entire manifest and assert intended pairing: the same base clips and training seeds across compared levels, with only the treatment-specific random source changing.
+
+### ADV-006 — High — Label-noise behavior is not scientifically specified
+
+- **Affected behavior or invariant:** R-002, R-011, I-015; the meaning of 5%, 10%, and 20% label noise.
+- **Evidence:** The requirements name substitution, deletion, and insertion but do not define their mixture, tokenization, substitution vocabulary, casing, punctuation, insertion positions, or rate denominator. I-015 only checks an aggregate operation count.
+- **Concrete failure scenario:** Substitutions sample uniformly from rare vocabulary, producing nonsensical transcripts far more damaging than realistic annotation errors. Another valid-looking implementation samples nearby common words. Both achieve exactly 10% operations but measure different interventions.
+- **Recommended correction:** Pre-register token normalization, operation probabilities, sampling vocabulary and frequency distribution, treatment of empty/one-word transcripts, insertion accounting, and whether the rate is exact globally or stochastic per clip.
+- **Proposed verification:** Golden transcript fixtures must specify exact corrupted output and alignment under fixed seeds. Add distributional tests for operation mix and replacement-token frequencies, not only total rate.
+
+### ADV-007 — High — Acoustic treatment identity is ambiguous
+
+- **Affected behavior or invariant:** R-002, I-012, stress-set comparability, and dose-response interpretation.
+- **Evidence:** D-01 defines pink, white, and eight-speaker babble noise, but the grid has only `snr20`, `snr10`, and `snr5`; it never states which noise is used, whether noise types are mixed, or whether they are separate treatments. Stress-set noise is likewise described only as 5 dB.
+- **Concrete failure scenario:** Different workers or future edits select different noise types for the same `snr10` level. Target SNR remains correct, so I-012 passes, while the acoustic content—and WER—changes materially.
+- **Recommended correction:** Make noise type, donor-selection rule, active-speech estimator, clipping policy, channel policy, and gain normalization explicit manifest dimensions. Give the stress set an independently frozen treatment identity.
+- **Proposed verification:** Require per-clip treatment provenance and waveform digests. Test known edge cases including silence, clipping, short donors, resampling, and repeated donor segments.
+
+### ADV-008 — High — The SNR verification can be self-consistent and still wrong
+
+- **Affected behavior or invariant:** I-012 and QC validity.
+- **Evidence:** The same planned active-speech power calculation appears to set the mixing gain and record achieved SNR. Tests use synthetic fixtures and the same target tolerance.
+- **Concrete failure scenario:** Both generation and QC use an incorrect power mask or dB convention. They agree within ±1 dB and every test passes, while an independent standard estimator reports a substantially different SNR.
+- **Recommended correction:** Separate the treatment generator from the verification estimator. Define whether the target is global, active-speech, segmental, or perceptual SNR and document silent-clip behavior.
+- **Proposed verification:** Compare against independently calculated fixtures and at least one external reference implementation; include manually computed numeric cases.
+
+### ADV-009 — High — Pool construction does not preserve a clean quantity experiment
+
+- **Affected behavior or invariant:** Quantity-axis comparability and source-pool immutability.
+- **Evidence:** PROJECT_PLAN describes “speaker-balanced, hour-targeted clip selection” but does not require the 5/10/25/50 h pools to be nested. The later README interface requires nested prefixes, creating a specification mismatch. Reserving noise donors first also changes the candidate population.
+- **Concrete failure scenario:** The 5 h and 10 h pools contain different speakers and chapters. Their WER difference reflects corpus composition rather than five additional hours.
+- **Recommended correction:** Make nested prefix pools a formal invariant for the quantity axis, with a frozen candidate universe and deterministic ordering. Define hour overshoot tolerance and whether entire utterances or chapters are atomic.
+- **Proposed verification:** Assert set inclusion for every adjacent quantity level, identical metadata for shared clips, bounded duration overshoot, and stable selection when unrelated manifest fields change.
+
+### ADV-010 — High — The diversity axis confounds speaker count with speaker identity
+
+- **Affected behavior or invariant:** The claim that speaker diversity, rather than chosen speakers, changes WER.
+- **Evidence:** D-04 compares one 10-speaker pool with one “all speakers” 4 h pool, each at one seed.
+- **Concrete failure scenario:** The selected ten speakers happen to be unusually clean, male, or easy to recognize. Their pool outperforms the broad pool, leading to a false conclusion that diversity hurts.
+- **Recommended correction:** Use multiple independently sampled speaker subsets, stratify relevant attributes where available, and define “all speakers” as a realizable maximum within 4 h. Treat speaker-subset sampling as the experimental replicate.
+- **Proposed verification:** Report the distribution across multiple 10-speaker cohorts and confirm each comparison holds hours, chapter allocation, and clip-duration distribution constant.
+
+### ADV-011 — High — Evaluation normalization and decoding are not frozen in the plan
+
+- **Affected behavior or invariant:** WER/CER comparability and reproducibility.
+- **Evidence:** The plan says “jiwer WER/CER” and greedy decoding but does not define text normalization, punctuation/case handling, Whisper language/task settings, timestamp suppression, forced decoder IDs, special-token removal, or empty-reference behavior. The later README says these live in the manifest, but PROJECT_PLAN does not define them.
+- **Concrete failure scenario:** One path applies Whisper’s English normalizer and another only lowercases text. Both call `jiwer`, pass hand-checked trivial fixtures, and produce materially different headline WER.
+- **Recommended correction:** Add a versioned evaluation-protocol object to the manifest and its hash to every result. Freeze normalization before hypotheses and results.
+- **Proposed verification:** Use adversarial gold cases covering punctuation, apostrophes, numbers, abbreviations, Unicode, empty hypotheses, and empty references. Cross-check corpus-level WER by summing S/D/I/H.
+
+### ADV-012 — High — Evaluation-set policy risks test-set overuse
+
+- **Affected behavior or invariant:** I-001 and validity of final claims.
+- **Evidence:** Every experimental cell is evaluated on test-clean, test-other, and a test-clean-derived stress set. `dev-clean` is downloaded but its purpose is unspecified.
+- **Concrete failure scenario:** Researchers inspect test results while revising the manifest, recipe, hypotheses, or pipeline. The test sets become de facto development sets even though no test clips enter training.
+- **Recommended correction:** Use dev sets for pipeline decisions and reserve test sets for one frozen final execution. Document that no design or hypothesis changes may be informed by test outputs.
+- **Proposed verification:** Provenance should identify protocol-freeze and final-evaluation events. A test-result publication bundle should bind manifest, code, model revision, and hypothesis hashes.
+
+### ADV-013 — High — Concurrent result compaction can lose or omit completed evaluations
+
+- **Affected behavior or invariant:** I-005, I-013, I-018, and “across cells is safe.”
+- **Evidence:** Per-key files are write-once, but PROJECT_PLAN lets `eval` compact them into a shared `results/results.parquet`; analysis reads that shared file. Only per-unit locks are specified, while multiple cells may run in separate shells or machines.
+- **Concrete failure scenario:** Two evaluations finish together. Each reads a different snapshot of row files and atomically replaces `results.parquet`; the last writer omits the other result.
+- **Recommended correction:** Make immutable per-key files authoritative. Perform compaction only under a global results lock, preferably solely in `analyze`, using a snapshot manifest. Define behavior for local filesystems versus NFS.
+- **Proposed verification:** Stress-test dozens of concurrent writers and repeated compactions. Every completed key must appear exactly once, and analysis must record the exact input-file digest set.
+
+### ADV-014 — High — Marker presence does not prove that outputs remain valid
+
+- **Affected behavior or invariant:** R-006, I-006, I-008, and immutable state.
+- **Evidence:** Completion is determined by `_COMPLETE`; pools are protected mainly through `chmod`; markers contain an `output_digest`, but the plan does not require digest verification before every reuse. Copy-on-perturb cells retain references to those pools.
+- **Concrete failure scenario:** A pool audio file is modified after completion. Perturb and train skip preparation because the marker exists and consume the altered bytes under the old provenance.
+- **Recommended correction:** Define whether digests are verified on every read, at stage boundaries, or through a content-addressed index. Treat a mismatch as corruption, not ordinary drift. Do not rely on permission bits as immutability.
+- **Proposed verification:** Modify, truncate, replace, and symlink a marked output, then run every downstream stage. Each must fail before producing new authoritative state.
+
+### ADV-015 — High — Quarantine can destroy comparability or silently change test denominators
+
+- **Affected behavior or invariant:** B-006, fixed-hour treatments, and evaluation comparability.
+- **Evidence:** Undecodable clips are quarantined and processing continues in both prepare and perturb. A unit is aborted only when quarantine exceeds 1%.
+- **Concrete failure scenario:** A codec failure affects only an MP3 cell, removing difficult or long clips. That cell trains on fewer hours than its clean control. If an evaluation clip is quarantined, models may be scored over different denominators.
+- **Recommended correction:** Quarantine source data before pool assignment. Treatment-specific failures should abort the cell unless the same clip is deterministically excluded from every paired condition and actual hours remain within a pre-registered tolerance. Evaluation-set decode failures should fail evaluation.
+- **Proposed verification:** Inject failures correlated with duration and speaker. Confirm either all paired cells retain identical clip identities or the run is rejected.
+
+### ADV-016 — High — OOM recovery contradicts the frozen-recipe invariant
+
+- **Affected behavior or invariant:** I-002 and cross-cell comparability.
+- **Evidence:** PROJECT_PLAN allows an automatic batch-size/accumulation change on OOM, while D-02 says recipe values are fixed. The later README explicitly says there is no runtime recipe override on OOM.
+- **Concrete failure scenario:** Only the 50 h run encounters an OOM and retries with a different microbatch size. Effective batch remains 16, but numerical behavior, batch-normalization-independent accumulation order, memory pressure, and throughput change.
+- **Recommended correction:** Remove adaptive recipe mutation. Establish feasibility with a representative 30-second, worst-case batch before the experiment is frozen; otherwise revise the manifest and invalidate all affected runs.
+- **Proposed verification:** A preflight test must exercise peak-length examples on the target 16 GB GPU. An induced OOM must leave no completed marker and must not change any recipe field.
+
+### ADV-017 — High — Full-fine-tuning feasibility is asserted before being demonstrated
+
+- **Affected behavior or invariant:** The 16 GB constraint and implementation schedule.
+- **Evidence:** D-03 relies on a rough 9–11 GB estimate. Actual validation appears only as late manual check MC-06, after most of the pipeline is scheduled.
+- **Concrete failure scenario:** Whisper-small with 30-second inputs, batch eight, optimizer state, gradient checkpointing, and the selected library versions exceeds 16 GB. Major architecture or recipe changes are then required after manifests and hypotheses are frozen.
+- **Recommended correction:** Move a minimal real-model GPU feasibility spike ahead of architectural hardening. Record peak allocated and reserved memory for worst-case lengths.
+- **Proposed verification:** Complete forward, backward, optimizer step, checkpoint save, checkpoint load, and resumed step on a 16 GB GPU using the exact intended versions and recipe.
+
+### ADV-018 — High — Pre-registration enforcement is not credible
+
+- **Affected behavior or invariant:** I-004 and R-012 verdict credibility.
+- **Evidence:** PROJECT_PLAN proposes checking git ancestry and file timestamps. It also permits analysis without `HYPOTHESES.md`, exiting successfully. RSK-12 leaves hypothesis authorship unresolved. The later README introduces a hypothesis hash and `--post-hoc`, but that mechanism is absent from the plan’s core invariants.
+- **Concrete failure scenario:** Hypotheses are amended in a later commit before analysis; ancestry still holds. File timestamps can be rewritten. Analysis then presents the new hypotheses as pre-registered.
+- **Recommended correction:** Bind the exact hypothesis blob hash into the frozen experiment manifest and every run/result. Require an explicit post-hoc mode after any mismatch. Resolve authorship and approval before experimental outputs can be generated.
+- **Proposed verification:** Test content edits, history rewriting, copied files with old timestamps, missing files, and mismatched hashes. Confirm normal analysis refuses all mismatches and post-hoc artifacts are unmistakably labeled.
+
+### ADV-019 — High — Several planned cuts violate Must requirements or the stated definition of done
+
+- **Affected behavior or invariant:** Scope control and acceptance criteria.
+- **Evidence:** The cut list proposes removing MP3 and 8 kHz perturbations and SVG output, although the README scope requires those perturbations and PNG plus SVG. It also proposes cutting R-012, while the definition of done explicitly requires the verdict table.
+- **Concrete failure scenario:** The project follows its cut list, passes all remaining tests, and is declared complete despite missing required acoustic conditions and deliverables.
+- **Recommended correction:** Divide scope into immutable acceptance requirements and negotiable extensions. Any cut to a Must or definition-of-done item requires an explicit requirements revision, not a plan-level time-pressure decision.
+- **Proposed verification:** Generate an acceptance inventory directly from requirements and fail completion review when a required grid level or artifact is absent.
+
+### ADV-020 — Medium — The smoke implementation order contradicts the smoke requirement
+
+- **Affected behavior or invariant:** R-009 and B-005.
+- **Evidence:** Step 4 declares a green full smoke chain using label noise only; remaining perturbations are not added until step 5. R-009 requires smoke to exercise every perturbation type.
+- **Concrete failure scenario:** CI is green after step 4 and is treated as end-to-end validation even though additive noise, MP3, resampling, and diversity paths have never executed.
+- **Recommended correction:** Call step 4 a vertical-slice test, not the required smoke test. The `SMOKE OK` contract should become available only after every required perturbation is exercised.
+- **Proposed verification:** Smoke output must list every manifest perturbation kind and fail if any registered handler is absent or receives zero clips.
+
+### ADV-021 — High — Supply-chain and archive-extraction risks are omitted
+
+- **Affected behavior or invariant:** Secure preparation, offline reproducibility, and repository safety.
+- **Evidence:** The plan downloads and extracts OpenSLR archives and loads a Hugging Face model, but specifies no safe extraction rules, model revision pin, artifact hash, serialization restrictions, timeout/size limits, or subprocess safety for ffmpeg.
+- **Concrete failure scenario:** A compromised or malformed tarball writes outside `data/raw` through `../` or symlink entries. A mutable model tag later resolves to different weights. An ffmpeg invocation constructed through a shell interprets a crafted path.
+- **Recommended correction:** Validate archive members and extraction size; reject links and path escapes; pin model/processor revisions and hashes; prefer safe weight formats; invoke codecs without a shell; enforce download timeouts and maximum sizes.
+- **Proposed verification:** Use malicious tar fixtures, symlink/path-traversal cases, oversized entries, poisoned filenames, mutable-revision simulations, and network denial after cache preparation.
+
+### ADV-022 — Medium — Manifest hashing causes avoidable invalidation while failing to define semantic compatibility
+
+- **Affected behavior or invariant:** I-009, resumability, and provenance.
+- **Evidence:** Per-clip seeds incorporate the whole `manifest_hash`; drift checks also compare that hash. D-08 claims changed fields can be named, while no semantic diff or field-dependency model is defined.
+- **Concrete failure scenario:** Adding an unrelated figure style or test-set display label changes every perturbation seed and invalidates all training data. Conversely, a behavior-changing code edit may preserve the manifest hash and leave old outputs apparently reusable.
+- **Recommended correction:** Hash normalized, stage-specific semantic inputs and code/protocol versions separately. Do not seed data generation from unrelated manifest fields.
+- **Proposed verification:** Maintain a compatibility matrix showing which field changes invalidate which stages. Property-test irrelevant changes for stable outputs and relevant changes for mandatory drift.
+
+### ADV-023 — Medium — “Exactly hours” and maximum-speaker behavior are untestable as written
+
+- **Affected behavior or invariant:** Pool construction, diversity control, and reported `hours_actual`.
+- **Evidence:** Requirements call pools 5/10/25/50 h, while clips are indivisible. No overshoot/undershoot policy is defined. “All speakers” at 4 h also lacks a minimum contribution per speaker.
+- **Concrete failure scenario:** One implementation stops below the target; another includes the crossing clip and overshoots. Both report a “25 h” pool. An “all speakers” pool contains one very short clip from many speakers, giving a nominal speaker count with little useful diversity exposure.
+- **Recommended correction:** Specify duration tolerance, crossing-clip policy, rounding, minimum clips/duration per speaker, and what value analysis uses.
+- **Proposed verification:** Use adversarial duration distributions and speaker inventories. Assert deterministic allocation, bounded deviation, and minimum speaker contribution.
+
+### ADV-024 — Medium — Tests can pass while validating the implementation against itself
+
+- **Affected behavior or invariant:** Verification credibility.
+- **Evidence:** SNR tests mirror the planned gain formula; deterministic tests compare two runs of the same implementation; manifest goldens validate enumeration rather than scientific intent; WER tests emphasize hand-checked fixtures; most real paths are manual.
+- **Concrete failure scenario:** A shared normalization error exists in both production and fixture-generation code. Deterministic wrong outputs match exactly, synthetic statistics pass, smoke completes, and the scientific results remain invalid.
+- **Recommended correction:** Use independent oracles, externally prepared golden data, metamorphic tests, mutation testing, and negative controls. Tests must target semantic outcomes, not just stable files.
+- **Proposed verification:** Deliberately inject plausible defects—swapped SNR sign, wrong WER denominator, shuffled speaker labels, reused test data, lost result row—and confirm distinct tests fail for the intended reason.
+
+### ADV-025 — Medium — The architecture is overengineered ahead of the scientific protocol
+
+- **Affected behavior or invariant:** Delivery risk and unnecessary scope.
+- **Evidence:** The plan front-loads four layers, generalized markers, crash injection, fsync protocols, process pools, drift diffs, provenance footers, stable exit-code matrices, and broad manual checks before validating the core estimand or GPU recipe.
+- **Concrete failure scenario:** Significant effort is spent making an invalid experiment perfectly resumable and deterministic. Time pressure then forces scientifically required conditions to be cut.
+- **Recommended correction:** Reduce early scope to a frozen protocol, one secure preparation path, one perturbation, one real training run, per-clip evaluation, and independent analysis validation. Add generalized orchestration only after the experiment is demonstrably meaningful.
+- **Proposed verification:** Each planned component must map to a blocking requirement or a measured operational risk. Defer components without such a mapping.
+
+### ADV-026 — Medium — AI-generated code is likely to produce plausible but scientifically wrong behavior
+
+- **Affected behavior or invariant:** Domain correctness across audio, statistics, checkpointing, and provenance.
+- **Evidence:** The plan contains many compact verbal algorithms—pink noise, active-speech SNR, alignment replay, hierarchical bootstrap, power-law inversion, deterministic training, atomic durability—whose correctness depends on details not specified.
+- **Concrete failure scenario:** Generated code uses amplitude ratios where power ratios are required, bootstraps individual words as independent observations, resumes the model but not scheduler/RNG state, or hashes noncanonical package-version dictionaries. Code compiles and smoke tests pass.
+- **Recommended correction:** Provide mathematical specifications and worked examples for every scientific primitive. Require focused human review for statistics, audio DSP, checkpoint restoration, and state transitions. Prohibit duplicated “reference” logic generated from the same prompt.
+- **Proposed verification:** Add independent numeric goldens, checkpoint equivalence tests comparing uninterrupted and resumed trajectories, statistical coverage simulations, and review checklists tied to each domain invariant.
+
+## Blocking findings
+
+The project should not proceed to broad implementation until these are resolved:
+
+- **ADV-001:** The grid does not support the required per-quality scaling curves or genuine hour exchange rates.
+- **ADV-002:** The authoritative analysis data contract is contradictory and cannot support clip bootstrapping as specified.
+- **ADV-003:** The primary quantity result is confounded with compute.
+- **ADV-004:** Confirmatory confidence intervals and verdicts are invalid for one-run axes.
+- **ADV-005:** Experimental seed and replicate semantics are unstable.
+- **ADV-007:** Acoustic treatment identity is undefined.
+- **ADV-009:** Quantity-pool nesting and selection comparability are not invariant.
+- **ADV-011:** Evaluation normalization and decoding are not frozen.
+- **ADV-013:** Shared compaction is unsafe under the documented concurrency model.
+- **ADV-016:** OOM recovery contradicts the fixed-recipe invariant.
+- **ADV-018:** Pre-registration enforcement is inadequate.
+- **ADV-019:** The cut policy contradicts mandatory scope.
+
+## Non-blocking improvements
+
+- Specify exact-hour allocation and speaker-contribution rules.
+- Replace self-referential tests with independent scientific oracles.
+- Harden downloads, extraction, model acquisition, and codec invocation.
+- Use stage-specific semantic hashes rather than the whole manifest as every seed.
+- Defer generalized process parallelism, elaborate exit-code coverage, and exhaustive crash injection until the scientific vertical slice is valid.
+- Add explicit negative controls, including zero label noise, no-op acoustic processing, and zero-shot evaluation.
+
+## Suggested plan changes
+
+1. Freeze the research estimand, causal comparison, normalization, decoding, seed structure, and hypothesis rules.
+2. Decide whether the project measures fixed-compute data value, fixed-epoch policy value, or both.
+3. Redesign the grid so every claimed quality-specific scaling curve has sufficient hour levels and independent replicates.
+4. Define immutable per-clip evaluation records as the authoritative publication input; make all aggregate files derived.
+5. Validate the statistical procedure through coverage simulations before producing verdicts.
+6. Perform an exact-recipe Whisper-small feasibility spike on a 16 GB GPU.
+7. Implement secure dataset acquisition and deterministic nested pool construction.
+8. Validate one perturbation with independent numeric and semantic goldens.
+9. Complete one real end-to-end cell, including uninterrupted-versus-resumed equivalence.
+10. Add remaining required perturbations and only then establish the contractual smoke chain.
+11. Add concurrency, compaction, recovery, provenance, and operational hardening.
+12. Run frozen dev experiments, approve the protocol, and reserve test evaluation for the final execution.
+
+Under time pressure, cut or defer generalized multiprocessing, babble noise if it is not a required treatment, the cost ledger, automatic hypothesis prose/verdict rendering, elaborate drift explanations, and optional zero-shot anchoring. Do not cut required perturbations, authoritative per-clip results, statistical validity, test isolation, or protocol freezing without revising the requirements.
+
+## Overall assessment
+
+The plan is operationally detailed but scientifically under-specified at its most important boundaries. It could produce a deterministic, resumable, well-tested pipeline whose headline clean-hour equivalences and confidence intervals do not answer the stated research question.
+
+The dominant risk is not implementation failure; it is polished invalid inference. The data contract, experimental design, statistical unit of replication, evaluation protocol, and fixed-compute versus fixed-epoch estimand must be corrected before architecture and orchestration work can be considered safe to begin.

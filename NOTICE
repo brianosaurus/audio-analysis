@@ -1,0 +1,32 @@
+# NOTICE
+
+This repository redistributes third-party content. Attribution follows.
+
+## LibriSpeech fixture corpus (`fixtures/librispeech-mini/`)
+
+Twenty utterances extracted verbatim from the `dev-clean` split of the
+LibriSpeech ASR corpus and repackaged, unmodified, into three fixture splits
+(`mini-train`, `mini-test-a`, `mini-test-b`).
+
+- Source: LibriSpeech ASR corpus, <https://www.openslr.org/12/>
+- Source archive: `dev-clean.tar.gz`, published MD5
+  `42e2234ba48799c1f50f24a7926300a1`
+- Authors: Vassil Panayotov, Guoguo Chen, Daniel Povey, Sanjeev Khudanpur,
+  "LibriSpeech: an ASR corpus based on public domain audio books", ICASSP 2015.
+- License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+  <https://creativecommons.org/licenses/by/4.0/>
+
+The audio bytes are unmodified FLAC files as published; only the directory
+layout differs. The full list of redistributed utterance identifiers is in
+`fixtures/librispeech-mini/ATTRIBUTION.md`.
+
+Reference and hypothesis text published under `results/published/` is derived
+from the same corpus and is likewise covered by CC BY 4.0.
+
+## Whisper tokenizer and feature-extractor configuration (`fixtures/tiny-whisper/`)
+
+Tokenizer, feature-extractor, and model configuration files derived from
+`openai/whisper-tiny` (<https://huggingface.co/openai/whisper-tiny>),
+licensed Apache-2.0. The configuration is edited to a deliberately tiny
+architecture; **no pretrained weights are redistributed**. The smoke pipeline
+initialises the architecture randomly from a fixed seed.

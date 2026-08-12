@@ -1,0 +1,2 @@
+[console_scripts]
+audio-data-value = audio_data_value.cli:main

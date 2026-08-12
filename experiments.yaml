@@ -1,0 +1,244 @@
+# audio-data-value — v1 experiment manifest.
+#
+# This file is the sole authority for every experiment parameter (R-007). No
+# cell parameter, recipe value, or normalisation rule lives in code. Editing
+# any field under the `experiment_hash` scope (splits, model, recipe,
+# eval_protocol, stress, pools, axes, limits) invalidates completed units via
+# drift (B-008) rather than silently rebuilding them.
+#
+# Grid: 35 runs (34 trained + 1 zero-shot) x 3 test sets = 105 result rows.
+
+schema_version: 1
+experiment_id: adv-v1
+workspace_root: "."
+seed: 20260811
+
+hypotheses:
+  path: HYPOTHESES.md
+  blob_sha256: "4a3d94a3e6cd0aeeb56dc63479c3bdbf6f3b03abe44396f6fc02c99f16ecffe1"
+
+# --------------------------------------------------------------------- splits
+# MD5 values are the ones OpenSLR publishes at checksum_source_url. A
+# local_sha256, where present, is explicitly labelled as locally computed AFTER
+# MD5 verification -- it is not a published digest (D-09).
+splits:
+  train-clean-100:
+    role: train
+    source:
+      kind: openslr
+      url: https://www.openslr.org/resources/12/train-clean-100.tar.gz
+      md5: "2a93770f6d5c6c964bc36631d331a522"
+      checksum_source_url: https://www.openslr.org/resources/12/md5sum.txt
+      checksum_retrieved: "2026-08-11"
+      local_sha256: null
+      archive_subdir: LibriSpeech/train-clean-100
+  dev-clean:
+    role: dev
+    source:
+      kind: openslr
+      url: https://www.openslr.org/resources/12/dev-clean.tar.gz
+      md5: "42e2234ba48799c1f50f24a7926300a1"
+      checksum_source_url: https://www.openslr.org/resources/12/md5sum.txt
+      checksum_retrieved: "2026-08-11"
+      local_sha256: "76f87d090650617fca0cac8f88b9416e0ebf80350acb97b343a85fa903728ab3"
+      archive_subdir: LibriSpeech/dev-clean
+  test-clean:
+    role: test
+    source:
+      kind: openslr
+      url: https://www.openslr.org/resources/12/test-clean.tar.gz
+      md5: "32fa31d27d2e1cad72775fee3f4849a9"
+      checksum_source_url: https://www.openslr.org/resources/12/md5sum.txt
+      checksum_retrieved: "2026-08-11"
+      local_sha256: null
+      archive_subdir: LibriSpeech/test-clean
+  test-other:
+    role: test
+    source:
+      kind: openslr
+      url: https://www.openslr.org/resources/12/test-other.tar.gz
+      md5: "fb5a50374b501bb3bac4815ee91d3135"
+      checksum_source_url: https://www.openslr.org/resources/12/md5sum.txt
+      checksum_retrieved: "2026-08-11"
+      local_sha256: null
+      archive_subdir: LibriSpeech/test-other
+
+# ---------------------------------------------------------------------- model
+model:
+  hub_id: openai/whisper-small
+  local_dir: null
+  init: pretrained
+  init_seed: null
+
+# --------------------------------------------------------------------- recipe
+# Frozen (D-02). Byte-identical for every run; no runtime override exists for
+# any field, including on OOM (I-002, I-026, B-020).
+recipe:
+  optimizer: adamw
+  lr: 1.0e-5
+  betas: [0.9, 0.999]
+  weight_decay: 0.0
+  lr_schedule: linear
+  warmup_ratio: 0.1
+  epochs: 2
+  per_device_batch_size: 8
+  grad_accum: 2
+  max_audio_s: 30.0
+  max_grad_norm: 1.0
+  label_smoothing: 0.0
+  gradient_checkpointing: true
+  precision:
+    cuda: bf16
+    mps: fp32
+    cpu: fp32
+  max_steps: null
+  max_label_tokens: 448
+
+# -------------------------------------------------------------- eval protocol
+# Frozen and hashed into every result row (D-20, I-021).
+eval_protocol:
+  normalizer:
+    unicode_form: NFKC
+    lowercase: true
+    strip_punctuation: true
+    keep_intra_word_apostrophe: true
+    collapse_whitespace: true
+    digit_expansion:
+      "0": zero
+      "1": one
+      "2": two
+      "3": three
+      "4": four
+      "5": five
+      "6": six
+      "7": seven
+      "8": eight
+      "9": nine
+      "10": ten
+      "11": eleven
+      "12": twelve
+      "13": thirteen
+      "14": fourteen
+      "15": fifteen
+      "16": sixteen
+      "17": seventeen
+      "18": eighteen
+      "19": nineteen
+      "20": twenty
+      "30": thirty
+      "40": forty
+      "50": fifty
+      "60": sixty
+      "70": seventy
+      "80": eighty
+      "90": ninety
+      "100": one hundred
+      "1000": one thousand
+  decoding:
+    num_beams: 1
+    do_sample: false
+    temperature: 0.0
+    language: en
+    task: transcribe
+    return_timestamps: false
+    condition_on_prev_tokens: false
+    max_new_tokens: 200
+  batch_size: 8
+  test_sets: [test-clean, test-other, stress-snr5]
+
+# ---------------------------------------------------------------- stress set
+# Built once, read-only, from test-clean; never trained on (D-11, I-001, I-010).
+stress:
+  id: stress-snr5
+  source_split: test-clean
+  snr_db: 5.0
+  noise_family: pink
+
+# --------------------------------------------------------------------- pools
+# Every pool is a prefix of one deterministic speaker-round-robin ordering per
+# (split, speaker_filter), so smaller pools are exact subsets of larger ones
+# (D-18, I-019).
+pools:
+  - {id: q5,        hours: 5.0,  split: train-clean-100, speaker_filter: all}
+  - {id: q10,       hours: 10.0, split: train-clean-100, speaker_filter: all}
+  - {id: q25,       hours: 25.0, split: train-clean-100, speaker_filter: all}
+  - {id: q50,       hours: 50.0, split: train-clean-100, speaker_filter: all}
+  - {id: div4_all,  hours: 4.0,  split: train-clean-100, speaker_filter: all}
+  - {id: div4_spk10, hours: 4.0, split: train-clean-100, speaker_filter: 10}
+
+# ---------------------------------------------------------------------- axes
+axes:
+  baseline:
+    kind: baseline
+    fit: excluded
+    replicate_scope: train_only
+    train: false
+    split: null
+    hours: [0.0]
+    replicates: {"0": 1}
+    levels:
+      - {id: zeroshot}
+
+  quantity:
+    kind: quantity
+    fit: powerlaw
+    replicate_scope: train_only
+    train: true
+    split: train-clean-100
+    hours: [5.0, 10.0, 25.0, 50.0]
+    replicates: {"5": 3, "10": 3, "25": 3, "50": 3}
+    levels:
+      - {id: clean, speaker_filter: all}
+
+  label_noise:
+    kind: label_noise
+    fit: powerlaw
+    replicate_scope: data_and_train
+    train: true
+    split: train-clean-100
+    hours: [5.0, 10.0, 25.0]
+    replicates: {"5": 1, "10": 1, "25": 3}
+    op_weights: {sub: 0.5, del: 0.3, ins: 0.2}
+    levels:
+      - {id: ln05, rate: 0.05, speaker_filter: all}
+      - {id: ln10, rate: 0.10, speaker_filter: all}
+      - {id: ln20, rate: 0.20, speaker_filter: all}
+
+  acoustic:
+    kind: acoustic
+    fit: pointwise
+    replicate_scope: data_and_train
+    train: true
+    split: train-clean-100
+    hours: [25.0]
+    replicates: {"25": 1}
+    levels:
+      - {id: snr20,   snr_db: 20.0, noise_family: pink, speaker_filter: all}
+      - {id: snr10,   snr_db: 10.0, noise_family: pink, speaker_filter: all}
+      - {id: snr5,    snr_db: 5.0,  noise_family: pink, speaker_filter: all}
+      - {id: mp3_32k, codec: mp3, bitrate_kbps: 32, speaker_filter: all}
+      - {id: ds8k,    sr_hz: 8000, speaker_filter: all}
+
+  diversity:
+    kind: diversity
+    fit: pointwise
+    replicate_scope: train_only
+    train: true
+    split: train-clean-100
+    hours: [4.0]
+    replicates: {"4": 1}
+    levels:
+      - {id: spk10,   speaker_filter: 10}
+      - {id: spk_all, speaker_filter: all}
+
+# ------------------------------------------------------------------ analysis
+analysis:
+  bootstrap_resamples: 2000
+  ci: 0.95
+  negligible_wer_points: 0.5
+  equivalence_axis: quantity
+  equivalence_level: clean
+
+limits:
+  max_quarantine_frac: 0.01
+  keep_checkpoints: last

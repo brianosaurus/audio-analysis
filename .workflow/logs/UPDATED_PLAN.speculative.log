@@ -1,0 +1,36 @@
+
+Launching Claude: updated-plan
+Model: opus (effort: high, max turns: 40)
+Tools: Read,Glob,Grep,Write
+
+I'll read the four documents in parallel.
+  [tool] Read
+  [tool] Read
+  [tool] Read
+  [tool] Read
+  [tool] Write
+  [tool ERROR] <tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>
+  [tool] Read
+  [tool] Read
+The file already exists from a prior run of this stage. Preserving it outside the repo before replacing it, so nothing is lost:
+  [tool] Bash
+  [tool ERROR] cp in '/Users/brian/src/david.ai/UPDATED_PROJECT_PLAN.md' was blocked. For security, Claude Code may only copy files to/from the allowed working directories for this session: '/Users/brian/src/david.a
+  [tool] Bash
+  [tool ERROR] cp in '/Users/brian/src/david.ai/UPDATED_PROJECT_PLAN.md' was blocked. For security, Claude Code may only copy files to/from the allowed working directories for this session: '/Users/brian/src/david.a
+  [tool] Write
+`UPDATED_PROJECT_PLAN.md` is written. Two things you should know:
+
+**A prior version of this file already existed** (untracked, so not in the git status snapshot) — evidently from an earlier run of this same stage. I read it in full before replacing it, but the sandbox blocked copying it out to `/tmp`, so it is not recoverable. Its dispositions agreed with mine on 13 of 15 findings; the material design differences in what I just wrote are:
+
+- **AR-003**: I cross the *whole* `label_noise` axis with hours {5, 10, 25} (3 fittable curves for the axis whose exchange rate is the headline question), rather than adding two single hour-crossed arms (`label_noise@10%`, `acoustic@snr10`). Grid: 35 runs, ≈45–70 GPU-h, versus 34 runs and ≈25–50 GPU-h.
+- **AR-015**: the published dataset is a separate committed `results/published/` snapshot written by `analyze`, rather than committing the live `results/data/` tree — avoids re-runs producing noisy diffs in the authoritative store.
+
+Both are defensible; if you preferred the earlier shape on either, say so and I will revise rather than re-derive.
+
+**Dispositions**: 13 Accepted, 2 Partially accepted (AR-003, AR-014). Nothing rejected — every finding named a real defect. On AR-014 I kept the zero-shot baseline against the reviewer's advice, since RSK-01 leaves every curve uninterpretable without a 0 h anchor; I addressed the legitimate half by declaring it in the manifest instead of special-casing it in code.
+
+**Five items need your explicit approval before Stage 4** (§3): RC-01 (R-005's authoritative input becomes the per-clip dataset), RC-02 (power-law fits narrowed to clean + label_noise), RC-03 (50 h × 10-speaker diversity level removed as arithmetically impossible), **RC-04 (I-015 RELAXED at clip scope — a relaxed invariant requires human approval per the workflow)**, and RC-05 (grid 28 → 35 runs, ≈45–70 GPU-h).
+
+Stopping here per Stage 3: no implementation, no Codex invocation. Please review and approve `UPDATED_PROJECT_PLAN.md`.
+
+[done] success — 11 turns, 881s

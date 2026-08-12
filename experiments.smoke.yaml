@@ -1,0 +1,172 @@
+# audio-data-value — smoke manifest (R-009, B-005, D-12).
+#
+# The same code path as `experiments.yaml`, on the vendored fixture corpus:
+# 20 LibriSpeech utterances (48 s total, 1 MB) under fixtures/librispeech-mini/,
+# and a deliberately tiny Whisper architecture initialised from a fixed seed.
+# Neither touches the network, so `--smoke` runs offline on a clean checkout.
+#
+# It is a *separate experiment*, not an override of the v1 recipe: I-002 holds
+# within one experiment_hash, and no code path may alter a recipe value.
+#
+# Smoke grid: 10 runs (9 trained + 1 zero-shot) x 3 test sets = 30 result rows,
+# exercising every perturbation type.
+
+schema_version: 1
+experiment_id: adv-smoke
+workspace_root: ".smoke"
+seed: 20260811
+
+hypotheses:
+  path: fixtures/HYPOTHESES.smoke.md
+  blob_sha256: "a7f94c1127affa438ce4d696c7cc948797f79da157f025467149d71737ff2779"
+
+splits:
+  mini-train:
+    role: train
+    source: {kind: local, path: fixtures/librispeech-mini/mini-train}
+  mini-test-a:
+    role: test
+    source: {kind: local, path: fixtures/librispeech-mini/mini-test-a}
+  mini-test-b:
+    role: test
+    source: {kind: local, path: fixtures/librispeech-mini/mini-test-b}
+
+model:
+  hub_id: null
+  local_dir: fixtures/tiny-whisper
+  init: random
+  init_seed: 20260811
+
+recipe:
+  optimizer: adamw
+  lr: 1.0e-5
+  betas: [0.9, 0.999]
+  weight_decay: 0.0
+  lr_schedule: linear
+  warmup_ratio: 0.1
+  epochs: 1
+  per_device_batch_size: 2
+  grad_accum: 1
+  max_audio_s: 30.0
+  max_grad_norm: 1.0
+  label_smoothing: 0.0
+  gradient_checkpointing: true
+  precision:
+    cuda: bf16
+    mps: fp32
+    cpu: fp32
+  max_steps: 1
+  max_label_tokens: 64
+
+eval_protocol:
+  normalizer:
+    unicode_form: NFKC
+    lowercase: true
+    strip_punctuation: true
+    keep_intra_word_apostrophe: true
+    collapse_whitespace: true
+    digit_expansion:
+      "0": zero
+      "1": one
+      "2": two
+      "3": three
+      "4": four
+      "5": five
+      "6": six
+      "7": seven
+      "8": eight
+      "9": nine
+  decoding:
+    num_beams: 1
+    do_sample: false
+    temperature: 0.0
+    language: en
+    task: transcribe
+    return_timestamps: false
+    condition_on_prev_tokens: false
+    max_new_tokens: 8
+  batch_size: 4
+  test_sets: [mini-test-a, mini-test-b, mini-stress-snr5]
+
+stress:
+  id: mini-stress-snr5
+  source_split: mini-test-a
+  snr_db: 5.0
+  noise_family: pink
+
+pools:
+  - {id: s2,      hours: 0.002, split: mini-train, speaker_filter: all}
+  - {id: s4,      hours: 0.004, split: mini-train, speaker_filter: all}
+  - {id: s6,      hours: 0.006, split: mini-train, speaker_filter: all}
+  - {id: s2_spk2, hours: 0.002, split: mini-train, speaker_filter: 2}
+
+axes:
+  baseline:
+    kind: baseline
+    fit: excluded
+    replicate_scope: train_only
+    train: false
+    split: null
+    hours: [0.0]
+    replicates: {"0": 1}
+    levels:
+      - {id: zeroshot}
+
+  quantity:
+    kind: quantity
+    fit: powerlaw
+    replicate_scope: train_only
+    train: true
+    split: mini-train
+    hours: [0.002, 0.004, 0.006]
+    replicates: {"0.002": 1, "0.004": 1, "0.006": 1}
+    levels:
+      - {id: clean, speaker_filter: all}
+
+  label_noise:
+    kind: label_noise
+    fit: pointwise
+    replicate_scope: data_and_train
+    train: true
+    split: mini-train
+    hours: [0.002]
+    replicates: {"0.002": 1}
+    op_weights: {sub: 0.5, del: 0.3, ins: 0.2}
+    levels:
+      - {id: ln20, rate: 0.20, speaker_filter: all}
+
+  acoustic:
+    kind: acoustic
+    fit: pointwise
+    replicate_scope: data_and_train
+    train: true
+    split: mini-train
+    hours: [0.002]
+    replicates: {"0.002": 1}
+    levels:
+      - {id: snr5,    snr_db: 5.0, noise_family: pink, speaker_filter: all}
+      - {id: mp3_32k, codec: mp3, bitrate_kbps: 32, speaker_filter: all}
+      - {id: ds8k,    sr_hz: 8000, speaker_filter: all}
+
+  diversity:
+    kind: diversity
+    fit: pointwise
+    replicate_scope: train_only
+    train: true
+    split: mini-train
+    hours: [0.002]
+    replicates: {"0.002": 1}
+    levels:
+      - {id: spk2,    speaker_filter: 2}
+      - {id: spk_all, speaker_filter: all}
+
+analysis:
+  bootstrap_resamples: 200
+  ci: 0.95
+  negligible_wer_points: 0.5
+  equivalence_axis: quantity
+  equivalence_level: clean
+
+limits:
+  max_quarantine_frac: 0.01
+  keep_checkpoints: last

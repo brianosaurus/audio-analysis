@@ -1,0 +1,25 @@
+
+Launching Claude: project-plan
+Model: opus (effort: high, max turns: 40)
+Tools: Read,Glob,Grep,Write
+
+I'll read the two documents plus inspect the repository before writing the plan.
+  [tool] Read
+  [tool] Read
+  [tool] Bash
+  [tool] Write
+`PROJECT_PLAN.md` is written. Per the Stage 1 gate I have not invoked Codex and have written no implementation code.
+
+Three things in it are scope decisions rather than mere design choices, and need your explicit sign-off:
+
+- **D-04** removes the `50 h × 10 speakers` diversity level. train-clean-100 is ~100.6 h balanced across 251 speakers (~25 min each), so 10 speakers cap out at ~4.2 h. The axis is re-pinned to 4.0 h with levels `{10 spk, all spk}`. This is a reduction against the README's stated grid.
+- **D-03** chooses full fine-tuning over LoRA, on the grounds that a low-rank adapter absorbs less label noise and would bias every axis toward "quality doesn't matter." Estimated peak ~9–11 GB, inside the 16 GB budget.
+- **D-12** vendors ~20 LibriSpeech clips (CC BY 4.0, attributed) as the smoke/test corpus, because R-009's 15-minute clean-checkout budget is unreachable if smoke must first download a 337 MB split.
+
+Two items are recorded as unresolved and want your input: **RSK-11** (25 h as the operating point for the non-quantity axes) and **RSK-12** (who authors the `HYPOTHESES.md` predictions — I propose I draft, you approve and commit before the first result exists).
+
+**RSK-03** is the choice I expect the adversarial review to attack hardest: fixing epochs at 2 means the quantity axis varies data and optimiser steps together, so the power-law exponent is a data+compute effect. I record `n_steps` per row and state the caveat rather than adding a second training arm.
+
+Please review and approve `PROJECT_PLAN.md` before Stage 2.
+
+[done] success — 5 turns, 365s

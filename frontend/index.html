@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>audio-data-value - what is an hour of audio data worth?</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>audio-data-value</h1>
+  <span class="sub">controlled ablations on ASR training data &middot; built with a human-gated agentic workflow &middot; work in progress</span>
+  <nav>
+    <a href="index.html" class="active">Overview</a>
+  </nav>
+</header>
+
+<main>
+
+<div class="lead">
+  <h2 class="head">What is an hour of audio data worth?</h2>
+
+  <div class="flag info top">
+    <p class="t">Conclusion, up front</p>
+    <p class="d"><strong>The pipeline is finished; the experiment is not.</strong> Five stages, 35
+    runs, four quality axes and nine pre-registered predictions are built, tested and reproducible.
+    Nothing has been trained yet, so <strong>there are no WER numbers on this page</strong>. The
+    remaining work is compute, not code: one 16 GB CUDA card and the real corpus.</p>
+    <p class="d"><strong>What is demonstrated today</strong> is the machinery and the process. The
+    whole chain runs end to end on a laptop in 30 s on a fixture corpus; 213 of 215 tests pass, with
+    ruff and strict mypy clean; of the independently written manual checklist, 12 checks were
+    executed and passed — 3 of them since re-run by hand rather than by the agent — 1 defect was
+    found, and 17 are waiting on hardware.</p>
+    <p class="d"><strong>The workflow is the other half of the project.</strong> Claude plans,
+    implements and verifies; Codex reviews the plan adversarially and writes the manual checklist
+    without seeing the implementation notes; I set requirements and approve each gate, recorded as
+    the SHA-256 of the exact document approved. The review raised 15 findings before a line of code
+    existed, 8 of them blocking — but re-running that same review shows 15 was not the whole set,
+    which is <a href="#ablation">measured below</a> rather than glossed over.</p>
+  </div>
+
+  <p>The question is the size of each data-quality effect, since that is what turns a data decision
+  into a budget. The intended output is an exchange rate: how many noisy hours it takes to match one
+  clean hour, with a bootstrap confidence interval, for one model and one corpus, rerunnable by
+  someone else. Predictions are committed and hashed first, so the results read as a test of the
+  design rather than a description of whatever came out.</p>
+
+  <p class="scope">Scope: LibriSpeech train-clean-100, whisper-small, one GPU, four quality axes,
+  35 runs. Single-device by choice, no hyperparameter search, one frozen recipe for every cell.</p>
+</div>
+
+<div class="tiles">
+  <div class="tile">
+    <div class="k">Grid</div>
+    <div class="v">35 runs</div>
+    <div class="d">34 trained plus 1 zero-shot baseline, on 3 test sets, for 105 result rows</div>
+  </div>
+  <div class="tile">
+    <div class="k">Pre-registered</div>
+    <div class="v">9 hypotheses</div>
+    <div class="d">directional predictions bound by blob hash before any result exists</div>
+  </div>
+  <div class="tile">
+    <div class="k">Test suite</div>
+    <div class="v">213 / 215</div>
+    <div class="d">passed, 2 skipped, 0 failed in 123 s. ruff, ruff format and strict mypy clean</div>
+  </div>
+  <div class="tile">
+    <div class="k">Workflow I wrote</div>
+    <div class="v">8 stages</div>
+    <div class="d">two agents in separate roles, 4 gates recorded by hash, 15 review findings — and a measurement of what that review missed</div>
+  </div>
+  <div class="tile">
+    <div class="k">Status</div>
+    <div class="v">in progress</div>
+    <div class="d">built and checked on one laptop. The grid executes without code changes once there is a GPU</div>
+  </div>
+</div>
+
+<h2 id="workflow">How this was built</h2>
+<p class="note">Two agents in fixed, non-overlapping roles, with a human gate between stages. The
+separation is what makes the review worth anything: the agent that wrote the plan is not the one
+that attacks it, and the agent that wrote the code is not the one that decides how it is tested by
+hand. Gates are enforced by a harness, not by good intentions &mdash; approving stores the
+document's SHA-256, every later stage rechecks it, and editing an approved plan reopens the gate.</p>
+<div class="scroll"><table>
+  <thead><tr><th class="num">Stage</th><th>Artifact</th><th>Owner</th><th>What happens</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td>REQUIREMENTS_INTERPRETATION.md</td><td><span class="badge">human</span></td><td>What the project is for, read back and approved before any planning.</td></tr>
+    <tr><td class="num">2</td><td>PROJECT_PLAN.md</td><td><span class="badge">Claude</span></td><td>Behaviors, invariants, failure modes, verification strategy. No code yet.</td></tr>
+    <tr><td class="num">3</td><td>ADVERSARIAL_REVIEW.md</td><td><span class="badge">Codex</span></td><td>An independent agent breaks the plan on paper: 15 findings, 8 blocking.</td></tr>
+    <tr><td class="num">4</td><td>UPDATED_PROJECT_PLAN.md</td><td><span class="badge">Claude</span></td><td>Written disposition per finding: 13 accepted, 2 partially. No silent acceptance or dismissal.</td></tr>
+    <tr><td class="num">5</td><td>source + IMPLEMENTATION_NOTES.md</td><td><span class="badge">Claude</span></td><td>3 defects fixed along the way, 7 deviations recorded rather than quietly made.</td></tr>
+    <tr><td class="num">6</td><td>AUTOMATED_TEST_REPORT.md</td><td><span class="badge">Claude</span></td><td>Every check with its command, exit status and output. Nothing reported that was not executed.</td></tr>
+    <tr><td class="num">7</td><td>MANUAL_CHECKLIST.md</td><td><span class="badge">Codex</span></td><td>Manual checks written from requirements and source, not from the implementer's account.</td></tr>
+    <tr><td class="num">8</td><td>VERIFICATION_REPORT.md + DEFECTS.md</td><td><span class="badge">Claude</span></td><td>Each item lands PASS, FAIL, BLOCKED or NOT RUN with evidence. Blocked is never converted to passed.</td></tr>
+  </tbody>
+</table></div>
+
+<p class="note" style="margin-top:18px">Three findings that changed the design before any code
+existed. <strong>AR-002:</strong> the plan promised clip-level CIs while storing one aggregate WER
+per run; evaluation now writes per-clip S/D/I/H counts as the authoritative analysis input.
+<strong>AR-006:</strong> mtime and read-only bits prove nothing about ordering, so pre-registration
+is now a blob hash bound into every result row, with a written statement of what it does and does
+not guarantee. <strong>AR-008:</strong> shrinking batch size on OOM while stamping the same recipe
+hash would make one run incomparable and label it conformant; there is now no runtime override.</p>
+
+<h2 id="ablation">What the review missed</h2>
+<p class="note">A single review pass is easy to present as if it were complete. To find out, the
+same Stage-3 review was run three more times against the byte-identical approved plan — once with
+the prompt verbatim, once with the documents in the opposite order, once with the review categories
+reversed. The approved review found 15 findings. The three re-runs found 26, 24 and 22. Since the
+verbatim replica alone found 26, run-to-run variance swamps any ordering effect, so this measures
+the reviewer's stability rather than its bias.</p>
+<div class="tiles" style="margin-bottom:16px">
+  <div class="tile"><div class="k">Approved review</div><div class="v">15</div><div class="d">findings, 8 blocking, all dispositioned before implementation</div></div>
+  <div class="tile"><div class="k">Re-runs of the same review</div><div class="v">26 / 24 / 22</div><div class="d">against identical input, so one pass was not the whole set</div></div>
+  <div class="tile"><div class="k">Replicated</div><div class="v">14 / 15</div><div class="d">of the approved findings recur in at least two re-runs, including all four Criticals</div></div>
+  <div class="tile"><div class="k">Missed by all three</div><div class="v">5 themes</div><div class="d">absent from the approved review, raised by every re-run</div></div>
+</div>
+<p class="note">The good half: the findings the project acted on are not artifacts of one sampling
+run. Per-clip counts, the hash-bound pre-registration and the no-runtime-override rule all survive
+replication. The bad half: five themes were raised by all three re-runs and appear nowhere in the
+approved review — the fixed-epoch confound below, resource budgets stated as assertions rather than
+acceptance criteria, archive-extraction risk, model identity in the offline contract, and tests that
+can pass while the behavior is scientifically wrong. That last one is category 8 of the 12 the review
+prompt explicitly asks for, and the approved review returned nothing under it.</p>
+<div class="flag warning">
+  <p class="t">The finding that matters: fixed epochs confound data with compute</p>
+  <p class="d">The plan nominates its own most attackable choice — every cell trains for 2 epochs, so
+  a 50 h pool receives ten times the optimizer steps of a 5 h pool, and the quantity curve therefore
+  measures data <em>and</em> compute rather than data alone. The plan accepts this and mitigates it by
+  recording the step count and printing a caveat. The approved review did not raise it at all; the
+  word "epoch" does not appear in it. All three re-runs rate it Critical and reject the mitigation,
+  on the grounds that recording a confound does not remove it. This matters because the quantity
+  curve is what every clean-hour equivalence on this page is priced against.</p>
+  <p class="d">It does not invalidate the design, and the fix costs no compute: the result has to be
+  stated as the value of an hour <em>under a fixed-epoch training policy</em>, which is what it
+  measures. A fixed-step arm stays out of scope; naming the estimand accurately does not.</p>
+</div>
+<p class="note" style="margin-top:16px">Two honest limits on this exercise. More findings is not
+automatically better — the re-runs were not adjudicated, and only the fixed-epoch finding was checked
+back against the plan text. And this is still one model reviewing another: there is no human-reviewer
+baseline, so the reviewer's recall against a human has not been measured, only its recall against
+itself.</p>
+
+<h2>What the experiment varies</h2>
+<p class="note">Four axes, one at a time, each against a clean baseline of identical size and
+composition. Quantity and label noise carry enough hour levels to fit a power law; the other two get
+pointwise contrasts.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Axis</th><th>Levels</th><th class="num">Hours</th><th class="num">Runs</th><th>Fit</th><th>What it isolates</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>quantity</strong></td>
+      <td>clean</td>
+      <td class="num">5 / 10 / 25 / 50</td>
+      <td class="num">12</td>
+      <td>power law</td>
+      <td>The reference curve. Inverting it is what turns a WER penalty into a clean-hour equivalent. Trained at a fixed 2 epochs, so it prices data and optimizer steps together — see <a href="#ablation">above</a>.</td>
+    </tr>
+    <tr>
+      <td><strong>label noise</strong></td>
+      <td>ln05, ln10, ln20 <div class="sec">5%, 10%, 20% of words corrupted</div></td>
+      <td class="num">5 / 10 / 25</td>
+      <td class="num">15</td>
+      <td>power law</td>
+      <td>Transcript quality, audio fixed. Word-level corruption, every edit logged so it replays per clip.</td>
+    </tr>
+    <tr>
+      <td><strong>acoustic</strong></td>
+      <td>snr20, snr10, snr5, mp3_32k, ds8k</td>
+      <td class="num">25</td>
+      <td class="num">5</td>
+      <td>pointwise</td>
+      <td>Audio quality, transcript fixed: pink noise to a target SNR, 32 kbps MP3, 16k&rarr;8k&rarr;16k.</td>
+    </tr>
+    <tr>
+      <td><strong>diversity</strong></td>
+      <td>spk10, spk_all</td>
+      <td class="num">4</td>
+      <td class="num">2</td>
+      <td>pointwise</td>
+      <td>Speaker count at a fixed budget. 4 h is what 10 speakers can supply, so the data sets the budget.</td>
+    </tr>
+    <tr>
+      <td><strong>baseline</strong></td>
+      <td>zeroshot</td>
+      <td class="num">0</td>
+      <td class="num">1</td>
+      <td>excluded</td>
+      <td>Off-the-shelf whisper-small. Gives every other cell something to be measured against.</td>
+    </tr>
+  </tbody>
+</table></div>
+
+<h2>Pre-registered hypotheses</h2>
+<p class="note">Written before the first result, hashed into the manifest and every result row; the
+analysis refuses to emit verdicts against rows carrying a different hash unless <code>--post-hoc</code>
+is passed. That binds an analysis to one version of the file, but it does not prove the predictions
+came first &mdash; that needs an external timestamping authority, and the hypotheses file says so.
+<em>Supported</em> when the 95% bootstrap CI excludes zero with the predicted sign, <em>refuted</em>
+with the opposite sign, <em>inconclusive</em> otherwise; effects under 0.5 WER points are also
+flagged negligible.</p>
+<div class="scroll"><table>
+  <thead><tr><th>ID</th><th>Effect</th><th>Test set</th><th>Sign</th><th>Prediction</th></tr></thead>
+  <tbody>
+    <tr><td class="num">H-QTY-01</td><td>slope of quantity / clean</td><td>test-clean</td><td><span class="badge">negative</span></td><td>More clean audio lowers WER, close enough to a power law over 5&ndash;50 h for a reliably negative exponent.</td></tr>
+    <tr><td class="num">H-QTY-02</td><td>slope of quantity / clean</td><td>test-other</td><td><span class="badge">negative</span></td><td>Same on the harder split, so the benefit is not an artifact of matched-condition clean speech.</td></tr>
+    <tr><td class="num">H-LN-01</td><td>ln20 @ 25 h vs clean @ 25 h</td><td>test-clean</td><td><span class="badge">positive</span></td><td>The load-bearing prediction: 20% corrupted words raises WER, making the exchange rate measurable at this scale.</td></tr>
+    <tr><td class="num">H-LN-02</td><td>ln05 @ 25 h vs clean @ 25 h</td><td>test-clean</td><td><span class="badge">positive</span></td><td>Even 5% corruption degrades WER measurably. May come back negligible, which is itself useful.</td></tr>
+    <tr><td class="num">H-LN-03</td><td>slope of label_noise / ln20</td><td>test-clean</td><td><span class="badge">negative</span></td><td>Imperfectly labeled hours still help; this slope against the clean slope is the quantity-for-quality rate.</td></tr>
+    <tr><td class="num">H-AC-01</td><td>snr5 @ 25 h vs clean @ 25 h</td><td>test-clean</td><td><span class="badge">positive</span></td><td>Training at 5 dB SNR raises clean-speech WER against a clean pool of the same size.</td></tr>
+    <tr><td class="num">H-AC-02</td><td>snr5 @ 25 h vs clean @ 25 h</td><td>stress-snr5</td><td><span class="badge">negative</span></td><td>Sign flips on the degraded set. This separates a domain-match effect from plain capacity loss.</td></tr>
+    <tr><td class="num">H-AC-03</td><td>mp3_32k @ 25 h vs clean @ 25 h</td><td>test-clean</td><td><span class="badge">positive</span></td><td>32 kbps MP3 raises WER, by less than 5 dB mixing does. A negligible flag would be reasonable.</td></tr>
+    <tr><td class="num">H-DIV-01</td><td>spk10 @ 4 h vs spk_all @ 4 h</td><td>test-clean</td><td><span class="badge">positive</span></td><td>At a fixed 4 h budget, 10 speakers is worse than all of them, so diversity has value beyond quantity.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Invariants the code enforces</h2>
+<p class="note">Each has an enforcement point and a test, so the guarantee lives in the pipeline
+rather than in a convention someone has to remember.</p>
+<div class="scroll"><table>
+  <thead><tr><th>ID</th><th>Invariant</th><th>What it protects</th></tr></thead>
+  <tbody>
+    <tr><td class="num">I-001</td><td>Test and dev sets are never perturbed, subsetted, or trained on. The stress set is the one derived copy, built read-only from test-clean.</td><td><span class="badge ok">clean evaluation</span></td></tr>
+    <tr><td class="num">I-002</td><td>Every cell trains under byte-identical hyperparameters; only data and seed differ. No runtime override, including on OOM.</td><td><span class="badge ok">cross-cell comparability</span></td></tr>
+    <tr><td class="num">I-003</td><td>For a fixed manifest and seed, prepare and perturb are bit-reproducible on the same platform, regardless of worker count.</td><td><span class="badge ok">reproducibility and resume</span></td></tr>
+    <tr><td class="num">I-004</td><td>The hypotheses file is fixed before the first analysis output exists, and the analysis stage never edits it.</td><td><span class="badge ok">an honest pre-registration</span></td></tr>
+    <tr><td class="num">I-005</td><td>A result row is written only after its evaluation completes. No partial rows, and each key is write-once.</td><td><span class="badge ok">trustworthy curves</span></td></tr>
+    <tr><td class="num">I-006</td><td>Pools are immutable after prepare. Perturb only writes new cell directories, and pool clips are digest-checked on read.</td><td><span class="badge ok">isolation between cells</span></td></tr>
+  </tbody>
+</table></div>
+
+<h2>Pipeline</h2>
+<p class="note">Five subcommands over one manifest. Every unit is guarded by a <code>_COMPLETE</code>
+marker written last, so re-running a stage skips finished units and picks up interrupted ones. A
+marker recording a different configuration is drift: the pipeline stops and names both hashes rather
+than rebuilding silently, and <code>--force</code> is the deliberate way through.</p>
+<div class="cards">
+  <div class="card">
+    <h3>prepare</h3>
+    <p class="cap">splits, pools, test sets, QC</p>
+    <ul>
+      <li>Splits checked against the MD5s OpenSLR publishes, then built into hour pools by deterministic speaker round-robin, so smaller pools are exact prefixes of larger ones.</li>
+      <li>Per-clip SNR, duration and silence ratio written beside every unit. Undecodable clips are quarantined with a reason; impossible hour/speaker requests fail before anything is written.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>perturb</h3>
+    <p class="cap">one dataset per cell and replicate</p>
+    <ul>
+      <li>Only acoustic cells write new audio; the rest store digest-bearing references into the pool, which keeps the disk budget reasonable.</li>
+      <li>Label-noise cells emit a word-level alignment log that replays the corruption exactly. A digest mismatch stops the stage and changes nothing.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>train</h3>
+    <p class="cap">fine-tune under the frozen recipe</p>
+    <ul>
+      <li>AdamW, lr 1e-5, linear schedule, 10% warmup, 2 epochs, effective batch 16, grad checkpointing, bf16 on CUDA and fp32 elsewhere &mdash; every value from the manifest, none changed at runtime.</li>
+      <li>Re-running the same command resumes from the last valid checkpoint or restarts that run cleanly.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>eval</h3>
+    <p class="cap">score every test set</p>
+    <ul>
+      <li>Greedy decoding under a frozen protocol whose normalization rules live in the manifest and are hashed into every row.</li>
+      <li>Per-clip S/D/I/H counts are the authoritative analysis input, which is what makes clip-level bootstrap possible; the aggregate row carries WER, CER, seeds, four hashes, git SHA, versions and device.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>analyze</h3>
+    <p class="cap">tables, fits, figures, verdicts</p>
+    <ul>
+      <li>Dose-response tables, power-law fits with 2000-resample bootstrap CIs, the clean-hour equivalence table, and figures as PNG and SVG with backing Parquet. Equivalences outside the fitted range are marked out of support, not extrapolated.</li>
+      <li>A partial grid still analyzes: missing keys are listed, nothing interpolated, exit status 0. Everything consumed is copied into a published snapshot.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>--smoke</h3>
+    <p class="cap">the whole thing in 30 seconds</p>
+    <ul>
+      <li>All five stages on 20 vendored utterances and a tiny fixture model, offline on CPU. Same code path, separate manifest: a smaller experiment, not an override.</li>
+      <li>Last measured chain: 29.7 s, 30 result rows over 30 keys, <code>SMOKE OK</code> from every stage.</li>
+    </ul>
+  </div>
+</div>
+
+<h2>How it is checked</h2>
+<p class="note">Every command below was executed, with exit statuses and output recorded in the test
+report in the repository.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Check</th><th>Command</th><th class="num">Exit</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Formatting</td><td><code>ruff format --check .</code></td><td class="num">0</td><td><span class="badge ok">PASS</span> 74 files</td></tr>
+    <tr><td>Linting</td><td><code>ruff check .</code></td><td class="num">0</td><td><span class="badge ok">PASS</span> no rule disabled, no noqa added</td></tr>
+    <tr><td>Type checking</td><td><code>mypy</code> (strict)</td><td class="num">0</td><td><span class="badge ok">PASS</span> 39 source files, two pre-existing ignores removed</td></tr>
+    <tr><td>Full test suite</td><td><code>pytest -q</code></td><td class="num">0</td><td><span class="badge ok">PASS</span> 213 passed, 2 skipped, 123 s</td></tr>
+    <tr><td>Fast subset</td><td><code>pytest -q -m "not slow"</code></td><td class="num">0</td><td><span class="badge ok">PASS</span> 156 passed, 1 skipped</td></tr>
+    <tr><td>Startup smoke</td><td>five <code>--smoke</code> stages, chained</td><td class="num">0</td><td><span class="badge ok">PASS</span> SMOKE OK x5, 33.7 s</td></tr>
+  </tbody>
+</table></div>
+
+<p class="note" style="margin-top:18px">On top of that, an independent reviewer wrote a manual
+checklist against the requirements and the source, which was then executed against the working tree:
+12 checks passed, including byte-identical output under 1 versus 4 workers and two force-rebuilds of
+the same acoustic cell. 17 more name a CUDA GPU or the full corpus as their own prerequisite and are
+listed as waiting rather than dropped.</p>
+<div class="flag info" style="margin-top:14px">
+  <p class="t">Who executed those checks</p>
+  <p class="d">The checklist was written independently, but those 12 checks were <strong>executed by
+  the same agent that wrote the implementation</strong>. That is the weakest link in the verification
+  story: an implementer checking its own work is the arrangement the role separation exists to avoid.
+  So read those 12 as agent-attested.</p>
+  <p class="d"><strong>Three of them have since been re-run by hand.</strong> Only one of the twelve
+  P0 checks is feasible without a GPU or the real corpus, so the laptop-runnable subset — the smoke
+  chain (P0), worker-count determinism and force-rebuild reproducibility (both P1) — was packaged as
+  a script and executed by me directly, not by the agent. All three passed: the chain in 27 s with 30
+  result rows, 98 data files byte-identical between 1 and 4 workers, and both acoustic cells
+  identical across two force-rebuilds. The caveat that keeps this honest is that the script was
+  written by the implementing agent, so independent <em>execution</em> is a real improvement but not
+  the same as independent judgement about what to run.</p>
+</div>
+<div class="flag warning">
+  <p class="t">The one defect it found</p>
+  <p class="d">Two concurrent analyze commands against the same workspace: the second correctly exits
+  with a precondition failure, so no duplicate output is produced. But the message says an
+  unidentified process holds the lock, and in one trial reported a stale PID from an unrelated run.
+  It reproduces reliably and is filed with a fix planned; the per-unit train lock already names PID
+  and host, so this is the results lock catching up.</p>
+</div>
+
+<h2 id="hardware">What has run, and on what</h2>
+<p class="note">Every number on this page came off one machine: a MacBook Pro with an Apple M1 Pro,
+macOS 26.5.2, arm64, no CUDA device.</p>
+<div class="cards">
+  <div class="card">
+    <h3>Ran on the laptop</h3>
+    <p class="cap">Apple M1 Pro &middot; CPU, and Metal where the device resolver picked it</p>
+    <ul>
+      <li><strong>Static checks and tests.</strong> ruff, ruff format and strict mypy over 39 files, all clean; 213 of 215 tests passed on CPU in 123 s.</li>
+      <li><strong>Smoke chain.</strong> 33.7 s as shipped with <code>--device auto</code> resolving to <code>mps</code>; 29.7 s independently rerun from a clean workspace on <code>--device cpu</code>.</li>
+      <li><strong>12 manual checks.</strong> Boundary conditions, invalid input, failure paths, worker-count determinism, force-rebuilds.</li>
+      <li><strong>Scale.</strong> 20 vendored utterances and a tiny fixture model. No real corpus and no whisper-small training happened here.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>Waiting on a GPU</h3>
+    <p class="cap">one 16 GB CUDA card &middot; 120 GB disk &middot; the four real splits</p>
+    <ul>
+      <li><strong>prepare on the real corpus</strong>, then <strong>34 fine-tunes</strong> &mdash; 673 hours of training audio, twice through whisper-small, plus the zero-shot baseline.</li>
+      <li><strong>105 result rows</strong> across test-clean, test-other and the 5 dB stress set.</li>
+      <li><strong>The analysis that needs real WER.</strong> The code paths run today on fixture data, but fixture WER is degenerate, so those outputs are structural rather than meaningful.</li>
+      <li><strong>17 manual checks</strong>, including the VRAM ceiling and real out-of-memory behavior.</li>
+    </ul>
+  </div>
+</div>
+<p class="note" style="margin-top:14px">One caveat on Metal: it ran the fixture smoke chain and is
+not a stand-in for the CUDA target the recipe is written against, since the recipe specifies bf16 on
+CUDA and fp32 elsewhere. That is why the device is recorded in every result row.</p>
+
+<h2>What comes next</h2>
+<p class="note">Compute, not code: download the four splits and run 34 fine-tunes on a 16 GB card
+inside a 120 GB disk budget. The grid runs without touching the source and partial results are
+analyzable as they land, so the curves fill in axis by axis. Then the power-law fits, the clean-hour
+equivalence table, the verdict table against the nine predictions, and a write-up of what the
+exchange rate turns out to be. Out of scope throughout: generative audio and TTS, multi-GPU
+training, hyperparameter search, new architectures, state-of-the-art claims, and license-gated
+datasets.</p>
+
+<footer>
+  audio-data-value &middot; Python 3.11+, PyTorch, transformers, jiwer, pandas, matplotlib &middot;
+  MIT &middot; LibriSpeech under CC BY 4.0 &middot; brian.biz/david.ai
+</footer>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,259 @@
+Metadata-Version: 2.4
+Name: audio-data-value
+Version: 0.1.0
+Summary: Controlled ablation framework quantifying the value of audio training data quality
+License: MIT License
+        
+        Copyright (c) 2026 Brian Woods
+        
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+        
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+        
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+        
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+License-File: LICENSE
+License-File: NOTICE
+Requires-Dist: torch>=2.2
+Requires-Dist: torchaudio>=2.2
+Requires-Dist: transformers>=4.40
+Requires-Dist: datasets>=2.18
+Requires-Dist: accelerate>=0.29
+Requires-Dist: jiwer>=3.0
+Requires-Dist: soundfile>=0.12
+Requires-Dist: numpy>=1.26
+Requires-Dist: scipy>=1.11
+Requires-Dist: pandas>=2.0
+Requires-Dist: pyarrow>=15
+Requires-Dist: matplotlib>=3.8
+Requires-Dist: pydantic>=2.6
+Requires-Dist: PyYAML>=6.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
+Requires-Dist: hypothesis>=6; extra == "dev"
+Requires-Dist: ruff>=0.5; extra == "dev"
+Requires-Dist: mypy>=1.10; extra == "dev"
+Dynamic: license-file
+
+# Project brief
+
+## Summary
+
+`audio-data-value`: a controlled ablation framework that fine-tunes a small
+open ASR model under systematically degraded training data and quantifies, with
+confidence intervals, how each data-quality dimension (label accuracy, acoustic
+quality, speaker diversity, quantity) trades against word error rate. Built for
+a single engineer-researcher (Brian) as a public research artifact; the
+deliverables are a reproducible experiment pipeline and the result tables and
+figures for a write-up titled "What is an hour of audio data worth?"
+
+## Problem
+
+AI labs and data vendors assert that audio data quality matters, but there is
+no public, quantified exchange rate between quality dimensions and model
+performance (e.g., how many hours of noisy-labeled audio equal one clean hour).
+Today, answering this requires ad-hoc scripts per experiment, with no
+guarantee that runs are comparable, resumable, or statistically defensible.
+Once this exists, one command materializes a pre-registered experiment grid,
+executes every fine-tune/evaluation cell deterministically and resumably on a
+single GPU, and emits dose-response curves with uncertainty that support or
+refute each pre-registered hypothesis.
+
+## Scope
+
+- A manifest-driven pipeline with five subcommands: `prepare`, `perturb`,
+  `train`, `eval`, `analyze`.
+- Dataset preparation from LibriSpeech (train-clean-100, dev-clean, test-clean,
+  test-other), downloaded and verified by checksum, with fixed-seed subsetting
+  into hour-denominated training pools (5/10/25/50 h).
+- Perturbation modules, each parameterized and seedable:
+  - Label noise: word-level transcript corruption (substitute/delete/insert) at
+    5%, 10%, 20% of words.
+  - Acoustic degradation: additive noise mixed at target SNRs of 20/10/5 dB;
+    MP3 transcoding at 32 kbps; downsampling to 8 kHz and back.
+  - Speaker diversity: fixed-hours pools drawn from 10 speakers vs. the maximum
+    available speaker count.
+- Fine-tuning of `openai/whisper-small` with one fixed recipe (optimizer, LR
+  schedule, epochs, batch size defined once in the manifest) for every grid
+  cell; 3 seeds for the label-noise and quantity axes, 1 seed elsewhere.
+- Evaluation: WER and CER on test-clean and test-other, computed with `jiwer`,
+  plus WER on a held-out degraded stress set (test-clean at 5 dB SNR).
+- A data-QC module producing per-clip SNR estimate, duration, silence ratio,
+  and a label-audio length-ratio sanity flag, written alongside each pool.
+- Analysis: per-axis dose-response tables; power-law fits of WER vs. hours per
+  quality level; bootstrap confidence intervals over seeds and test clips; a
+  computed "clean-hour equivalence" table; all figures saved as PNG and SVG
+  with the underlying data as Parquet.
+- `HYPOTHESES.md`: pre-registered directional hypotheses for each axis,
+  committed before any result exists.
+- A `--smoke` mode that runs the entire pipeline end-to-end on ≤10 minutes of
+  audio and 1 training step per cell, finishing in under 15 minutes on CPU.
+
+## Non-goals
+
+- No generative audio, TTS, or speech synthesis of any kind.
+- No multi-GPU or distributed training; single-device only.
+- No hyperparameter search; the recipe is fixed and its values are inputs, not
+  outputs, of this project.
+- No novel model architectures and no claims of state-of-the-art WER.
+- No serving API, web UI, or dashboard; outputs are files.
+- No Common Voice or other license-gated datasets in the required path (may be
+  listed as a documented optional extension only).
+- The write-up prose itself is out of scope; the pipeline produces the numbers
+  and figures, not the essay.
+
+## Functional requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| R-001 | `prepare` downloads LibriSpeech splits, verifies published checksums, and builds hour-denominated training pools per the manifest with a fixed seed | Must |
+| R-002 | `perturb` materializes each grid cell's dataset from a pool plus perturbation parameters, deterministically for a given seed, without mutating the source pool | Must |
+| R-003 | `train` fine-tunes whisper-small on one cell with the single fixed recipe and writes checkpoints and a training log per cell | Must |
+| R-004 | `eval` computes WER/CER on test-clean, test-other, and the stress set for a trained cell and appends one row per (cell, seed, test set) to `results/results.parquet` | Must |
+| R-005 | `analyze` produces the dose-response tables, power-law fits with bootstrap CIs, the clean-hour equivalence table, and all figures from `results.parquet` alone | Must |
+| R-006 | Every stage is resumable: re-running a command skips cells whose outputs exist and are complete, and finishes cells that were interrupted | Must |
+| R-007 | The full experiment grid is defined in one versioned manifest file (`experiments.yaml`); no cell parameters live in code | Must |
+| R-008 | QC metrics (SNR estimate, duration, silence ratio, length-ratio flag) are computed for every pool and every perturbed cell and stored as Parquet | Must |
+| R-009 | `--smoke` runs all five subcommands end-to-end on the reduced corpus in ≤15 min on CPU and exercises every perturbation type | Must |
+| R-010 | Every run records git SHA, manifest hash, seed, package versions, and device into the results row | Must |
+| R-011 | Label-noise corruption preserves a word-level alignment log so injected errors are auditable per clip | Should |
+| R-012 | `analyze` emits a per-hypothesis verdict table keyed to the IDs in `HYPOTHESES.md` (supported / refuted / inconclusive with CI bounds) | Should |
+| R-013 | A cost/time ledger accumulates wall-clock and device-hours per cell | Could |
+
+## User-visible behavior
+
+| ID | Trigger | Expected result | On failure |
+|---|---|---|---|
+| B-001 | `audio-data-value prepare --manifest experiments.yaml` | Pools built under `data/pools/`, QC Parquet written, summary table printed (pool, hours, clips, speakers) | Non-zero exit naming the failed download/checksum and the file; partial pools removed or marked incomplete |
+| B-002 | `audio-data-value train --cell <id>` on a cell whose dataset is missing | Refuses to start; names the missing cell dataset and the `perturb` command that creates it | Exit 2, no checkpoint directory created |
+| B-003 | Interrupting `train` mid-cell, then re-running the same command | Training resumes from the last checkpoint or restarts that cell cleanly; previously completed cells are skipped with a log line each | — |
+| B-004 | `audio-data-value analyze` with fewer completed cells than the manifest defines | Produces outputs for completed cells, prints an explicit list of missing cells, exits 0 with a warning | — |
+| B-005 | Running any subcommand with `--smoke` | Same code path on the reduced corpus; prints `SMOKE OK` with per-stage timings on success | Non-zero exit naming the first failed stage |
+| B-006 | A corrupt or undecodable audio file in a pool | Clip is quarantined to `data/quarantine/` with a reason row in the QC Parquet; the run continues; the run summary states the quarantine count | — |
+
+## Domain rules and invariants
+
+| ID | Invariant | Consequence if violated |
+|---|---|---|
+| I-001 | Test and dev sets are never perturbed, subsetted, or used in training; only the stress set is a derived (degraded) copy of test-clean, built read-only from it | All results invalid |
+| I-002 | Every grid cell trains with byte-identical recipe hyperparameters; only data and seed differ between cells | Cross-cell comparisons invalid |
+| I-003 | For a fixed (manifest, seed), `prepare` and `perturb` outputs are bit-reproducible on the same platform | Resumability and audit trail break |
+| I-004 | `HYPOTHESES.md` is committed before the first `analyze` output exists, and `analyze` never edits it | Pre-registration claim is false |
+| I-005 | A results row is written only after its evaluation completes; no partial rows | Curves computed from garbage |
+| I-006 | Source pools are immutable after `prepare`; `perturb` writes only new cell directories | Silent cross-contamination of cells |
+
+## Data and state
+
+Authoritative state is the filesystem, laid out as: `data/raw/` (LibriSpeech as
+downloaded), `data/pools/` (immutable training pools + QC Parquet),
+`data/cells/<cell-id>/` (perturbed datasets), `runs/<cell-id>/<seed>/`
+(checkpoints, training logs), `results/results.parquet` (append-only eval
+rows), `results/analysis/` (tables, figures). `experiments.yaml` and
+`HYPOTHESES.md` are versioned in git; everything under `data/`, `runs/`, and
+`results/` is gitignored except `results/analysis/`. Completion of a cell is
+determined by presence of a stage-specific `_COMPLETE` marker written last;
+anything without the marker is treated as interrupted and rebuilt. Everything
+on disk survives restart; nothing is held only in memory.
+
+## Interfaces
+
+- CLI: a single entry point `audio-data-value` with subcommands `prepare`,
+  `perturb`, `train`, `eval`, `analyze`, each accepting `--manifest`
+  (default `experiments.yaml`), `--cell` (where applicable), `--seed`,
+  `--smoke`, and `--device` (`auto`/`cuda`/`mps`/`cpu`).
+- `experiments.yaml`: declares pools (hours, seed), axes and their levels, the
+  fixed training recipe, seeds per axis, and test sets. Its schema is owned by
+  this project and validated on load with actionable error messages.
+- `results/results.parquet` schema (one row per cell × seed × test set):
+  cell_id, axis, level, hours, seed, test_set, wer, cer, n_clips, git_sha,
+  manifest_hash, package_versions, device, wall_clock_s.
+- External services: none at runtime. Downloads come only from the official
+  LibriSpeech (OpenSLR) URLs declared in the manifest.
+
+## Constraints
+
+- Python 3.11+; PyTorch and Hugging Face `transformers`/`datasets` for model
+  and data handling; `jiwer` for WER; `soundfile`/`torchaudio` for audio I/O;
+  `pandas`+`pyarrow` for results; `matplotlib` for figures. No proprietary
+  dependencies.
+- Must run a full non-smoke cell on one NVIDIA GPU with 16 GB VRAM; must run
+  `--smoke` on CPU-only (macOS included).
+- Disk budget: ≤120 GB total for raw data, pools, cells, and checkpoints;
+  intermediate checkpoints beyond the last per cell are pruned.
+- No network access during `train`/`eval`/`analyze` after models and data are
+  cached (offline-friendly for long runs).
+- Repository is intended to be public: no credentials, no absolute local paths
+  in committed files, license file included.
+
+## Failure behavior
+
+Invalid manifest: fail at load with the field path and expected type, before
+any work. Download failure or checksum mismatch: fail that pool, leave no
+partial pool marked complete, and continue with nothing (prepare is
+all-or-nothing per pool). Undecodable clip: quarantine and continue (B-006).
+Interrupted training: resume per B-003. Concurrent invocation on the same
+cell: detect via a lock file and refuse the second invocation with a clear
+message. Out-of-disk during any stage: fail loudly with the path; the
+`_COMPLETE` marker protocol guarantees the partial output is rebuilt on rerun.
+Analysis with missing cells is a visible warning, never silent interpolation.
+
+## Verification
+
+- `ruff check` and `ruff format --check` clean; `mypy` clean on the package.
+- `pytest` suite covering: manifest validation, determinism of subsetting and
+  each perturbation (same seed ⇒ identical bytes/transcripts), label-noise
+  rates within tolerance of the target percentage, SNR mixing within ±1 dB of
+  target on synthetic fixtures, WER computation against hand-checked fixtures,
+  resumability (kill and re-run completes a cell), and results-schema checks.
+- The implementation stage runs: `ruff check`, `ruff format --check`, `mypy`,
+  `pytest -q`, and `audio-data-value prepare --smoke && audio-data-value
+  perturb --smoke && audio-data-value train --smoke && audio-data-value eval
+  --smoke && audio-data-value analyze --smoke` as its startup smoke.
+- Only checkable by hand: figure legibility, and a spot audit of ~20
+  label-noise clips against the alignment log (R-011).
+
+## Definition of done
+
+- All Must requirements implemented; the smoke pipeline prints `SMOKE OK` on a
+  clean checkout on CPU.
+- The full grid defined in the shipped `experiments.yaml` (quantity baseline ×
+  4 levels, label noise × 3 levels × 3 seeds, acoustic × 3 perturbations,
+  diversity × 2 levels) is executable without code edits; at least the smoke
+  grid has actually been executed end-to-end by the pipeline.
+- `analyze` outputs: one dose-response figure per axis, the clean-hour
+  equivalence table, the hypothesis verdict table (R-012), all regenerable
+  from `results.parquet` alone.
+- `HYPOTHESES.md` and `experiments.yaml` committed; README-level usage
+  documentation for every subcommand; test suite green; repo publishable
+  (Constraints last bullet) as-is.
+
+## Open questions
+
+- Which additive-noise source for SNR mixing: a small vendored CC0 noise set,
+  or generated noise (pink/babble) only? Vendored real noise is more realistic;
+  generated keeps the repo self-contained. Default to generated unless decided
+  otherwise.
+- Exact fixed recipe values (LR, epochs, effective batch size) — proposed at
+  plan stage from Whisper fine-tuning conventions, then frozen in the manifest.
+- Whether `train` uses parameter-efficient fine-tuning (LoRA) to fit the 16 GB
+  budget comfortably, or full fine-tuning of the small model. Decide at plan
+  stage against the VRAM constraint; whichever is chosen applies identically
+  to every cell (I-002).
+- Hour counts for the diversity axis pools if train-clean-100's speaker
+  distribution cannot support 50 h from 10 speakers — the plan stage should
+  compute what LibriSpeech actually permits and adjust levels once, in the
+  manifest.

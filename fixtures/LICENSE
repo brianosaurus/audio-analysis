@@ -1,0 +1,16 @@
+Contents of `fixtures/librispeech-mini/` are extracted from the LibriSpeech ASR
+corpus (https://www.openslr.org/12/) and are licensed under the Creative
+Commons Attribution 4.0 International License (CC BY 4.0).
+
+  https://creativecommons.org/licenses/by/4.0/
+
+Attribution: Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur,
+"LibriSpeech: an ASR corpus based on public domain audio books", in Proceedings
+of ICASSP 2015.
+
+Contents of `fixtures/tiny-whisper/` are configuration files derived from
+`openai/whisper-tiny`, licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). No pretrained weights are
+included.
+
+See the repository-root `NOTICE` file for the full attribution record.
